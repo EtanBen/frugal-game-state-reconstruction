@@ -1,1 +1,86 @@
-# frugal-gsr 
+# Reconstruction frugale de l'état de jeu en football
+
+**Détection par tuiles, quantification et distillation sur CPU**
+
+Projet d'études et de recherche (PER) 2026-2027 — Polytech Nice Sophia, MAM5, mineure Science des Données
+Thématique : *Efficient Machine Learning (Frugal Machine Learning)*
+
+Camille Veillon & Etan Benchiha — encadrant : Lionel Fillatre
+
+> 🚧 Projet en cours. Ce dépôt est en construction.
+
+---
+
+## Contexte
+
+Les clubs professionnels disposent des positions de leurs joueurs (tracking optique, GPS) pour analyser l'organisation collective : bloc équipe, distances entre les lignes, replacements. Les clubs amateurs n'y ont pas accès.
+
+Pourtant, de plus en plus de clubs amateurs filment leurs matchs avec une caméra fixe placée en haut de la tribune. Les solutions commerciales existantes traitent ces vidéos dans le cloud, sur abonnement. Or un club amateur dispose en général d'un simple ordinateur portable, **sans carte graphique**.
+
+## Objectif
+
+Construire un outil qui, à partir de la vidéo d'un match filmé en plan fixe, produit **sur un PC sans GPU** :
+
+- la position de chaque joueur sur le terrain, en mètres, image par image ;
+- leurs trajectoires, avec un identifiant par joueur ;
+- une mini-carte (vue de dessus du terrain) ;
+- une vidéo annotée.
+
+Cas d'usage visé : le club filme son match du dimanche, lance le traitement le soir sur le PC du club, et dispose le lendemain des positions et de la mini-carte pour préparer la séance vidéo.
+
+## Question scientifique
+
+> Jusqu'où peut-on réduire le coût de calcul sans dégrader la qualité des positions, et quels leviers forment le front de Pareto sur un CPU grand public ?
+
+Détecter 22 joueurs sur une image panoramique de 4096×1080 pixels coûte cher : les joueurs éloignés ne mesurent que quelques dizaines de pixels. Tout ce qui réduit le calcul (image plus petite, modèle plus petit, moins d'images traitées) risque de faire perdre des joueurs. Il n'existe donc pas de réglage à la fois le moins cher et le meilleur : on cherche les **meilleurs compromis** entre :
+
+- le **coût** : secondes de calcul pour traiter une minute de vidéo ;
+- la **qualité** : qualité du suivi (HOTA) et erreur de position en mètres.
+
+## Approche
+
+```
+Vidéo plan fixe ─► Découpage en tuiles ─► Détection (YOLOv8) ─► Suivi (ByteTrack) ─► Projection sur le terrain ─► CSV, mini-carte, vidéo
+                                                                                          ▲
+                                                                          Calibration (une seule fois)
+```
+
+1. **Détection par tuiles** : la bande de l'image contenant le terrain est découpée en tuiles qui se chevauchent, pour ne pas perdre les petits joueurs.
+2. **Suivi** : ByteTrack (filtre de Kalman + algorithme hongrois), léger et sans réseau d'apparence.
+3. **Projection** : correction de la distorsion puis homographie, appliquées uniquement aux points des pieds des joueurs. La caméra étant fixe, la calibration est faite une seule fois.
+
+Le coût de calcul s'écrit simplement :
+
+$$C = 60 \cdot \frac{f}{k} \cdot n_t \cdot t$$
+
+avec `f` la fréquence de la vidéo, `k` le pas temporel (une image traitée sur `k`), `n_t` le nombre de tuiles et `t` le temps d'inférence d'une tuile. Chaque levier frugal agit sur l'un de ces facteurs :
+
+| Levier | Facteur |
+|---|---|
+| Quantification int8 | `t` |
+| Distillation (grand modèle → petit modèle) | `t` |
+| Résolution | `t` |
+| Nombre et taille des tuiles | `n_t` |
+| Pas temporel | `k` |
+
+Premières mesures, sans aucune optimisation : environ **21 minutes de calcul pour une minute de vidéo**.
+
+- **Objectif minimal** : traiter un match de 90 minutes en une nuit, ce qui demande un gain d'un facteur 4.
+- **Objectif ambitieux** : le temps réel, ce qui demande un gain d'un facteur 21.
+
+## Données
+
+- **[SoccerTrack v2](https://arxiv.org/abs/2508.01802)** (jeu principal) : 10 matchs universitaires filmés en plan fixe panoramique 4096×1080. On utilise les extraits annotés (boîtes et identifiants des 22 joueurs), la calibration et les positions sur le terrain. Le découpage se fait par match : 6 pour l'entraînement, 2 pour la validation, 2 pour le test.
+- **[SoccerNet Game State Reconstruction](https://github.com/SoccerNet/sn-gamestate)** (secondaire) : séquences TV dont les lignes du terrain sont annotées. Elles serviront pour une calibration automatique, en bonus.
+
+## Livrable
+
+Un démonstrateur livré sous forme d'image Docker, qui fonctionne sur CPU, en trois étapes :
+
+1. **Calibration** : on clique quelques points du terrain, une fois par installation de caméra.
+2. **Traitement** : on choisit un profil (précis, équilibré ou rapide), chacun issu du front de Pareto.
+3. **Résultats** : un CSV des positions, une vidéo annotée, une mini-carte et un rapport de coût (temps, RAM).
+
+## Outils
+
+Python, NumPy, OpenCV, PyTorch et Ultralytics (entraînement sur les GPU Kaggle), ONNX Runtime (inférence et quantification sur CPU), TrackEval (HOTA), Docker.

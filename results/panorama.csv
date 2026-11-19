@@ -1,0 +1,4 @@
+date,video,mode,images,rappel,en_trop_par_image,ms_par_image_med,s_calcul_par_min_video,bande
+2026-10-28T23:35:08,117093.mp4,entier640,30,0.026,0.8,123.6,185.4,
+2026-10-28T23:35:08,117093.mp4,entier1280,30,0.426,2.5,485.7,728.5,
+2026-10-28T23:35:08,117093.mp4,tuiles,30,0.924,10.5,845.0,1267.5,80 720 256 3840

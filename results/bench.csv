@@ -1,0 +1,5 @@
+date,tag,modele,taille_modele_mo,entree,stride,threads,images_traitees,pretraitement_ms_med,inference_ms_med,inference_ms_p95,images_par_s,secondes_calcul_par_minute_video,ram_pic_mo,onnxruntime,cpu,coeurs_logiques,ram_totale_go
+2026-10-16T07:20:29,fp32_ref,yolov8n_fp32.onnx,12.3,640x640,1,auto,250,10.17,64.12,97.08,13.48,111.3,264,1.31.0,AMD Ryzen 5 5500U with Radeon Graphics,12,7.4
+2026-10-16T07:20:53,fp32_stride5,yolov8n_fp32.onnx,12.3,640x640,5,auto,150,12.76,66.44,97.68,12.57,23.9,265,1.31.0,AMD Ryzen 5 5500U with Radeon Graphics,12,7.4
+2026-10-16T07:21:58,fp32_1thread,yolov8n_fp32.onnx,12.3,640x640,1,1,250,5.16,199.92,214.15,4.84,310.2,266,1.31.0,AMD Ryzen 5 5500U with Radeon Graphics,12,7.4
+2026-10-16T07:38:46,fp32_1280,yolov8n_1280_fp32.onnx,12.7,1280x1280,1,auto,250,24.34,293.94,435.31,3.14,478.4,472,1.31.0,AMD Ryzen 5 5500U with Radeon Graphics,12,7.4

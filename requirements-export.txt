@@ -1,0 +1,4 @@
+# Uniquement pour exporter un modèle en ONNX (cible Docker "export").
+# Le conteneur d'exécution n'a donc pas besoin de PyTorch.
+ultralytics
+onnx

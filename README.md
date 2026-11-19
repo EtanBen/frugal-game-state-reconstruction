@@ -83,3 +83,98 @@ Un démonstrateur livré sous forme d'image Docker, qui fonctionne sur CPU, en t
 ## Outils
 
 Python, NumPy, OpenCV, PyTorch et Ultralytics (entraînement sur les GPU Kaggle), ONNX Runtime (inférence et quantification sur CPU), TrackEval (HOTA), Docker.
+
+---
+
+## Utilisation du dépôt
+
+### Organisation attendue
+
+Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un dossier `data/` placé **à côté** du dépôt :
+
+    PER/
+    ├─ data/
+    │   └─ SoccerTrackV2/                    téléchargé avec scripts/soccertrack_v2.py
+    │       ├─ mot/                           10 extraits de 4 min + boîtes des 22 joueurs
+    │       └─ raw/                           calibration (65 points annotés par match)
+    └─ frugal-game-state-reconstruction/     ce dépôt
+
+### Contenu
+
+| Fichier | Rôle |
+|---|---|
+| `src/bench.py` | latence, images/s, secondes de calcul par minute de vidéo, pic de RAM |
+| `src/detect.py` | détection de personnes sur une image (YOLO ONNX), image annotée |
+| `src/export_yolo.py` | export d'un YOLO pré-entraîné en ONNX fp32 |
+| `src/test_panorama.py` | panorama SoccerTrack v2 : image entière 640 ou 1280 contre tuiles |
+| `scripts/soccertrack_v2.py` | liste et téléchargement partiel de SoccerTrack v2 (Hugging Face) |
+| `scripts/visualiser_calibration.py` | dessine les points annotés sur une image et mesure la courbure des lignes |
+| `scripts/calibration_reference.py` | reproduit la calibration officielle (fisheye OpenCV) et mesure son erreur en mètres |
+| `scripts/calibration_coefs.py` | modèle fisheye avec 2, 3 ou 4 coefficients |
+| `scripts/calibration_brown.py` | notre calibration : modèle de Brown, rectitude des lignes, homographie, affinage conjoint |
+| `results/` | CSV de mesures et images (détection, calibration) |
+| `models/`, `data/` | non versionnés ; les modèles se régénèrent avec `src/export_yolo.py` |
+
+### Installation (hors Docker)
+
+    pip install -r requirements.txt
+
+OpenCV doit être en version **4.10** : `cv2.fisheye.calibrate` plante avec OpenCV 5.0. Sur un PC avec écran, installer plutôt `opencv-python==4.10.0.84` (la version headless n'ouvre pas de fenêtre).
+
+### Données
+
+Depuis le dossier `PER` (il faut un compte Hugging Face et accepter les conditions du jeu de données, voir l'en-tête du script) :
+
+    python frugal-game-state-reconstruction/scripts/soccertrack_v2.py --lister
+    python frugal-game-state-reconstruction/scripts/soccertrack_v2.py --telecharger "raw/*" "mot/*"
+
+Environ 6,2 Go. Les vidéos complètes des matchs (`videos/`) ne sont pas nécessaires.
+
+### Calibration et distorsion
+
+    python frugal-game-state-reconstruction/scripts/visualiser_calibration.py --match 117093
+    python frugal-game-state-reconstruction/scripts/calibration_reference.py --match tous
+    python frugal-game-state-reconstruction/scripts/calibration_brown.py --match tous --modele k1k2k3p1 --homographie tous --affinage conjoint
+
+Le dernier calcul prend plusieurs minutes : chaque match est recalibré 65 fois (un point laissé de côté à chaque fois).
+
+Résultats du 18 nov. 2026 : erreur de position sur le terrain, en laissant chaque point annoté de côté, moyenne des 8 matchs en 4096 px.
+
+| Méthode | Erreur moyenne |
+|---|---|
+| Calibration officielle (fisheye, 2 coefficients) | 2,64 m |
+| Brown k1, k2 (rectitude des lignes puis homographie) | 1,70 m |
+| Brown k1, k2, k3 | 1,44 m |
+| Brown k1, k2, k3, p1 | 1,16 m |
+| Brown k1, k2, k3, p1 + affinage conjoint | 0,75 m |
+
+### Détection (Docker, console cmd, depuis le dossier du dépôt)
+
+Construire l'image d'exécution (légère, sans PyTorch) :
+
+    docker build -t per-frugal .
+
+Exporter un modèle (une seule fois, image dédiée) :
+
+    docker build --target export -t per-frugal-export .
+    docker run --rm -v "%cd%\models:/app/models" per-frugal-export python src/export_yolo.py --weights yolov8n.pt --out models/yolov8n_fp32.onnx
+
+Mesurer le coût sur un clip :
+
+    docker run --rm -v "%cd%\models:/app/models" -v "%cd%\src:/app/src" -v "%cd%\data:/app/data" -v "%cd%\results:/app/results" per-frugal python src/bench.py --model models/yolov8n_fp32.onnx --video data/clip.mp4 --tag fp32_ref
+
+Test panorama SoccerTrack v2 :
+
+    docker run --rm -v "%cd%\models:/app/models" -v "%cd%\src:/app/src" -v "%cd%\results:/app/results" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/test_panorama.py --video st/clips/117093.mp4 --gt st/117093.txt
+
+Monter `src` évite de reconstruire l'image après chaque modification du code.
+
+Premiers résultats (29 oct. 2026, Ryzen 5 5500U, YOLOv8n fp32, extrait 117093, 30 images) :
+
+| Mode | Rappel (22 joueurs) | ms / image | s de calcul / min de vidéo |
+|---|---|---|---|
+| Image entière 640 | 2,6 % | 124 | 185 |
+| Image entière 1280 | 42,6 % | 486 | 728 |
+| Tuiles 640 (7 tuiles) | 92,4 % | 845 | 1268 |
+
+Règle de mesure : toujours le même clip, la même machine et le même nombre de threads ; les chiffres comparés entre eux viennent de la même exécution.

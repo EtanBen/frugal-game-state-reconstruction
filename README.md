@@ -7,7 +7,7 @@ Thématique : *Efficient Machine Learning (Frugal Machine Learning)*
 
 Camille Veillon & Etan Benchiha — encadrant : Lionel Fillatre
 
-> 🚧 Projet en cours. Ce dépôt est en construction.
+>  Projet en cours. Ce dépôt est en construction.
 
 ---
 
@@ -28,7 +28,7 @@ Construire un outil qui, à partir de la vidéo d'un match filmé en plan fixe, 
 
 Cas d'usage visé : le club filme son match du dimanche, lance le traitement le soir sur le PC du club, et dispose le lendemain des positions et de la mini-carte pour préparer la séance vidéo.
 
-## Question scientifique
+## Problématique : 
 
 > Jusqu'où peut-on réduire le coût de calcul sans dégrader la qualité des positions, et quels leviers forment le front de Pareto sur un CPU grand public ?
 
@@ -41,8 +41,7 @@ Détecter 22 joueurs sur une image panoramique de 4096×1080 pixels coûte cher 
 
 ```
 Vidéo plan fixe ─► Découpage en tuiles ─► Détection (YOLOv8) ─► Suivi (ByteTrack) ─► Projection sur le terrain ─► CSV, mini-carte, vidéo
-                                                                                          ▲
-                                                                          Calibration (une seule fois)
+                                                                              
 ```
 
 1. **Détection par tuiles** : la bande de l'image contenant le terrain est découpée en tuiles qui se chevauchent, pour ne pas perdre les petits joueurs.

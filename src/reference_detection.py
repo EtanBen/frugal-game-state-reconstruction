@@ -1,22 +1,29 @@
-r"""Référence de détection fp32 sur les extraits SoccerTrack v2 (étape 1 du pipeline).
+r"""Mesure de la détection sur les extraits SoccerTrack v2 (étape 1 du pipeline, et toutes ses variantes).
 
-Pour chaque match :
-  1. la calibration (calibrations/<match>.json) donne la zone du terrain dans l'image ;
-  2. on place les tuiles 640x640 du détecteur uniquement sur cette zone ;
-  3. on détecte sur une image par seconde de l'extrait (240 images pour 4 min) ;
-  4. on écarte les détections dont les pieds tombent hors du terrain (public, remplaçants) ;
-  5. on compare aux boîtes annotées des 22 joueurs et on mesure le coût.
+Pour chaque match du jeu choisi (validation par défaut) :
+  1. détection sur une image par seconde (240 images par extrait), avec src/detection.py :
+     tuiles placées par la calibration, réseau ONNX, fusion, filtre hors terrain ;
+  2. comparaison aux 22 joueurs annotés ;
+  3. résumé par match, puis par jeu de matchs (comptes cumulés, pas des moyennes de matchs).
 
-Mesures (par match, puis sur l'ensemble) :
-  - rappel     : part des joueurs annotés retrouvés (IoU >= 0,5 ; et à 0,3 pour comparer au 29 oct.) ;
+Deux passes par image (option A, 24 nov.) :
+  - passe 1, au seuil d'utilisation (--conf 0.25), chronométrée : rappel, précision, temps ;
+  - passe 2, au seuil très bas (--conf-ap 0.001), non chronométrée : AP50 sur toute la courbe
+    rappel / précision, comme dans les articles. Le temps n'est donc jamais faussé par le seuil bas.
+
+Mesures :
+  - rappel     : part des joueurs annotés retrouvés (IoU >= 0,5 ; et 0,3 en version souple) ;
   - précision  : part des détections gardées qui correspondent à un joueur annoté
-                 (les arbitres, non annotés, comptent comme des erreurs : la précision est donc sous-estimée) ;
-  - AP50       : précision moyenne à IoU 0,5, résume le compromis rappel / précision sur tous les seuils de score ;
-  - coût       : ms par image (médiane), secondes de calcul par minute de vidéo, nombre de tuiles, pic de RAM.
+                 (arbitres non annotés : la précision du modèle COCO est sous-estimée) ;
+  - ap50       : AP à IoU 0,5 calculée à seuil très bas (passe 2) ;
+    ap50_au_seuil : AP calculée au-dessus de --conf (comme la référence du 19 nov., pour comparer) ;
+  - coût       : ms par image (médiane), secondes de calcul par minute de vidéo, pic de RAM.
+Chaque ligne du CSV garde la configuration complète (modèle, seuils, marges, commit git).
 
-Utilisation (Docker, console cmd, depuis le dossier du dépôt) :
-    docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/reference_detection.py
-Options utiles : --matchs 117093 128057 · --images-par-seconde 1 · --controle (images de contrôle)
+Utilisation (Docker, console cmd, depuis le dossier du dépôt, sur une seule ligne) :
+    docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/reference_detection.py --modele models/yolov8n_soccertrack.onnx
+Options : --jeu entrainement|validation|test|tous · --matchs 117093 · --controle · --conf-ap 0 (une seule passe)
+Le jeu de test reste verrouillé jusqu'à la fin du projet : ne lancer --jeu test qu'une fois tout figé.
 """
 
 import argparse
@@ -35,22 +42,8 @@ import cv2
 import numpy as np
 
 from calibration import charger_calibration
-from test_panorama import Detecteur, iou, nms
-
-MATCHS = ["117092", "117093", "118575", "118576", "118577",
-          "118578", "128057", "128058", "132831", "132877"]
-
-
-def detecter(detecteur, image, tuiles, conf, iou_nms):
-    t = detecteur.taille
-    boites, scores = [], []
-    for x0, y0 in tuiles:
-        b, s = detecteur.detecter(image[y0:y0 + t, x0:x0 + t], conf)
-        boites.append(b + np.array([x0, y0, x0, y0]))
-        scores.append(s)
-    boites = np.concatenate(boites) if boites else np.zeros((0, 4))
-    scores = np.concatenate(scores) if scores else np.zeros(0)
-    return nms(boites, scores, conf, iou_nms)
+from detection import JEU_DU_MATCH, JEUX, DetecteurTerrain, commit_git, matchs_du_jeu
+from test_panorama import iou
 
 
 def apparier(gt, det, scores, seuil):
@@ -102,20 +95,22 @@ def controle(image, calib, tuiles, taille, gt, det, garde, chemin):
     cv2.imwrite(str(chemin), copie, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
-def evaluer_match(match, args, detecteur):
+def evaluer_match(match, args):
     calib = charger_calibration(args.calibrations, match)
-    tuiles = calib.placement_tuiles(detecteur.taille, args.chevauchement, args.marge_tuiles,
-                                    args.marge_haut, args.marge_bas)
+    det = DetecteurTerrain(args.modele, calib, args.threads, args.chevauchement, args.marge_tuiles,
+                           args.marge_haut, args.marge_bas, args.marge_terrain, args.iou_nms)
     gt_brut = np.loadtxt(args.st / f"{match}.txt", delimiter=",")
     capture = cv2.VideoCapture(str(args.st / "clips" / f"{match}.mp4"))
+    if not capture.isOpened():
+        raise FileNotFoundError(args.st / "clips" / f"{match}.mp4")
     fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
     total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     pas = max(int(round(fps / args.images_par_seconde)), 1)
     image_controle = (total // pas) // 2
+    deux_passes = 0 < args.conf_ap < args.conf
 
     temps, nb_gt, nb_det_brut = [], 0, 0
-    tous_scores, vrais50, vrais30 = [], [], []
-    nb_garde_conf = {"tp50": 0, "tp30": 0, "det": 0}
+    scores1, vrais50, vrais30, scores_ap, vrais_ap = [], [], [], [], []
     numero, traitees = 0, 0
     while numero < total:
         if numero % pas:
@@ -128,58 +123,89 @@ def evaluer_match(match, args, detecteur):
             g = gt_brut[gt_brut[:, 0] == numero]
             gt = np.stack([g[:, 2], g[:, 3], g[:, 2] + g[:, 4], g[:, 3] + g[:, 5]], axis=1)
             if traitees == 0:
-                detecter(detecteur, image, tuiles, args.conf, args.iou_nms)  # chauffe
+                det.detecter(image, args.conf)  # chauffe (première inférence plus lente)
+            # passe 1 : seuil d'utilisation, chronométrée
             debut = time.perf_counter()
-            det, scores = detecter(detecteur, image, tuiles, args.conf, args.iou_nms)
-            pieds = np.column_stack([(det[:, 0] + det[:, 2]) / 2, det[:, 3]]) if len(det) else np.zeros((0, 2))
-            garde = calib.dans_terrain(pieds, args.marge_terrain) if len(det) else np.zeros(0, dtype=bool)
+            boites, scores, toutes, garde = det.detecter(image, args.conf, avec_ecartees=True)
             temps.append((time.perf_counter() - debut) * 1000)
             if args.controle and traitees == image_controle:
-                controle(image, calib, tuiles, detecteur.taille, gt, det, garde,
-                         args.sortie / f"controle_{match}.jpg")
-            nb_det_brut += len(det)
-            det, scores = det[garde], scores[garde]
-            v50 = apparier(gt, det, scores, 0.5)
-            v30 = apparier(gt, det, scores, 0.3)
+                controle(image, calib, det.tuiles, det.taille, gt, toutes, garde,
+                         args.sortie / f"controle_{match}_{args.modele.stem}.jpg")
+            nb_det_brut += len(toutes)
             nb_gt += len(gt)
-            tous_scores.append(scores)
-            vrais50.append(v50)
-            vrais30.append(v30)
+            scores1.append(scores)
+            vrais50.append(apparier(gt, boites, scores, 0.5))
+            vrais30.append(apparier(gt, boites, scores, 0.3))
+            # passe 2 : seuil très bas, non chronométrée, pour l'AP
+            if deux_passes:
+                b_ap, s_ap = det.detecter(image, args.conf_ap)
+                scores_ap.append(s_ap)
+                vrais_ap.append(apparier(gt, b_ap, s_ap, 0.5))
             traitees += 1
         numero += 1
     capture.release()
 
-    scores = np.concatenate(tous_scores) if tous_scores else np.zeros(0)
-    v50 = np.concatenate(vrais50) if vrais50 else np.zeros(0, dtype=bool)
-    v30 = np.concatenate(vrais30) if vrais30 else np.zeros(0, dtype=bool)
+    cat = lambda listes, vide: np.concatenate(listes) if listes else vide
+    s1, v50, v30 = cat(scores1, np.zeros(0)), cat(vrais50, np.zeros(0, bool)), cat(vrais30, np.zeros(0, bool))
+    if not deux_passes:
+        scores_ap, vrais_ap = scores1, vrais50
+    return {"match": match, "jeu": JEU_DU_MATCH.get(match, "?"), "images": traitees, "fps": fps,
+            "taille_image": f"{calib.largeur}x{calib.hauteur}", "tuiles": len(det.tuiles),
+            "nb_gt": nb_gt, "nb_det_brut": nb_det_brut, "scores1": s1, "v50": v50, "v30": v30,
+            "scores_ap": cat(scores_ap, np.zeros(0)), "v_ap": cat(vrais_ap, np.zeros(0, bool)), "temps": temps}
+
+
+def resumer(parts, niveau, nom_match, jeu, args, commit):
+    """Une ligne du CSV à partir d'un ou plusieurs matchs : comptes cumulés sur toutes les images."""
+    cat = lambda cle: np.concatenate([p[cle] for p in parts])
+    v50, v30, s1 = cat("v50"), cat("v30"), cat("scores1")
+    nb_gt = sum(p["nb_gt"] for p in parts)
+    images = sum(p["images"] for p in parts)
+    temps = [t for p in parts for t in p["temps"]]
     med = statistics.median(temps)
+    fps = parts[0]["fps"]
+    tailles = sorted({p["taille_image"] for p in parts})
+    tuiles = sorted({p["tuiles"] for p in parts})
     return {
-        "date": datetime.now().isoformat(timespec="seconds"),
-        "match": match, "modele": args.modele.name, "images": traitees,
-        "taille_image": f"{calib.largeur}x{calib.hauteur}", "tuiles": len(tuiles),
-        "rappel_50": round(v50.sum() / max(nb_gt, 1), 3),
-        "precision_50": round(v50.sum() / max(len(v50), 1), 3),
-        "rappel_30": round(v30.sum() / max(nb_gt, 1), 3),
-        "ap50": round(ap(scores, v50, nb_gt), 3),
-        "det_par_image_avant_filtre": round(nb_det_brut / max(traitees, 1), 1),
-        "det_par_image_apres_filtre": round(len(v50) / max(traitees, 1), 1),
+        "date": datetime.now().isoformat(timespec="seconds"), "niveau": niveau, "jeu": jeu,
+        "match": nom_match, "modele": args.modele.name, "images": images,
+        "taille_image": " ".join(tailles), "tuiles": " ".join(map(str, tuiles)),
+        "rappel_50": round(v50.sum() / max(nb_gt, 1), 4),
+        "precision_50": round(v50.sum() / max(len(v50), 1), 4),
+        "rappel_30": round(v30.sum() / max(nb_gt, 1), 4),
+        "ap50": round(ap(cat("scores_ap"), cat("v_ap"), nb_gt), 4),
+        "ap50_au_seuil": round(ap(s1, v50, nb_gt), 4),
+        "det_par_image_avant_filtre": round(sum(p["nb_det_brut"] for p in parts) / max(images, 1), 1),
+        "det_par_image_apres_filtre": round(len(v50) / max(images, 1), 1),
         "ms_par_image_med": round(med, 1),
+        "ms_par_image_p90": round(float(np.percentile(temps, 90)), 1),
         "s_calcul_par_min_video": round(med / 1000 * fps * 60, 1),
-        "ram_pic_mo": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 0) if resource else None,
+        "ram_pic_mo": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 0) if resource else "",
         "threads": args.threads or os.cpu_count(),
-        "_scores": scores, "_v50": v50, "_nb_gt": nb_gt, "_tp50": int(v50.sum()), "_tp30": int(v30.sum()),
-        "_temps": temps,
+        "conf": args.conf, "conf_ap": args.conf_ap if 0 < args.conf_ap < args.conf else "",
+        "iou_nms": args.iou_nms, "images_par_seconde": args.images_par_seconde,
+        "chevauchement": args.chevauchement, "marge_haut": args.marge_haut, "marge_bas": args.marge_bas,
+        "marge_tuiles_m": args.marge_tuiles, "marge_terrain_m": args.marge_terrain, "commit": commit,
     }
 
 
+def afficher(r):
+    print(f"{r['match']:24s} {r['tuiles']:>6s} {r['rappel_50']:9.1%} {r['precision_50']:12.1%} "
+          f"{r['ap50']:6.3f} {r['ap50_au_seuil']:9.3f} {r['rappel_30']:9.1%} "
+          f"{r['det_par_image_avant_filtre']:6.1f} -> {r['det_par_image_apres_filtre']:4.1f} "
+          f"{r['ms_par_image_med']:7.0f} {r['s_calcul_par_min_video']:6.0f}")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Référence de détection fp32 (tuiles placées par la calibration)")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--st", type=Path, default=Path("/app/st"), help="dossier mot/ de SoccerTrack v2")
     parser.add_argument("--calibrations", type=Path, default=Path("calibrations"))
     parser.add_argument("--modele", type=Path, default=Path("models/yolov8n_fp32.onnx"))
-    parser.add_argument("--matchs", nargs="+", default=MATCHS)
+    parser.add_argument("--jeu", choices=["entrainement", "validation", "test", "tous"], default="validation")
+    parser.add_argument("--matchs", nargs="+", help="remplace --jeu par une liste de matchs")
     parser.add_argument("--images-par-seconde", type=float, default=1.0)
-    parser.add_argument("--conf", type=float, default=0.25)
+    parser.add_argument("--conf", type=float, default=0.25, help="seuil de score d'utilisation (passe 1)")
+    parser.add_argument("--conf-ap", type=float, default=0.001, help="seuil très bas pour l'AP (passe 2) ; 0 = une passe")
     parser.add_argument("--iou-nms", type=float, default=0.45)
     parser.add_argument("--chevauchement", type=int, default=64, help="recouvrement des tuiles (px)")
     parser.add_argument("--marge-tuiles", type=float, default=0.0, help="marge autour du terrain pour les tuiles (m)")
@@ -191,41 +217,33 @@ def main():
     parser.add_argument("--controle", action="store_true", help="enregistre une image de contrôle par match")
     args = parser.parse_args()
     args.sortie.mkdir(parents=True, exist_ok=True)
+    matchs = args.matchs or matchs_du_jeu(args.jeu)
+    commit = commit_git(".")
+    chemin_csv = args.sortie / "mesures_detection.csv"
 
-    detecteur = Detecteur(args.modele, args.threads)
-    chemin_csv = args.sortie / f"reference_{args.modele.stem}.csv"
-    champs = None
-    lignes = []
-    print(f"{'match':7s} {'tuiles':>6s} {'rappel50':>9s} {'précision50':>12s} {'AP50':>6s} {'rappel30':>9s} "
-          f"{'det/img':>14s} {'ms/img':>7s} {'s/min':>6s}")
-    for m in args.matchs:
-        r = evaluer_match(m, args, detecteur)
+    print(f"Modèle {args.modele.name}, matchs {' '.join(matchs)}, commit {commit}")
+    print(f"{'match':24s} {'tuiles':>6s} {'rappel50':>9s} {'précision50':>12s} {'AP50':>6s} {'AP50seuil':>9s} "
+          f"{'rappel30':>9s} {'det/img':>14s} {'ms/img':>7s} {'s/min':>6s}")
+    parts, lignes = [], []
+    for m in matchs:
+        p = evaluer_match(m, args)
+        parts.append(p)
+        r = resumer([p], "match", m, p["jeu"], args, commit)
         lignes.append(r)
-        public = {k: v for k, v in r.items() if not k.startswith("_")}
-        if champs is None:
-            champs = list(public)
-            nouveau = not chemin_csv.exists()
-        with chemin_csv.open("a", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=champs)
-            if nouveau:
-                w.writeheader()
-                nouveau = False
-            w.writerow(public)
-        print(f"{m:7s} {r['tuiles']:6d} {r['rappel_50']:9.1%} {r['precision_50']:12.1%} {r['ap50']:6.3f} "
-              f"{r['rappel_30']:9.1%} {r['det_par_image_avant_filtre']:6.1f} -> {r['det_par_image_apres_filtre']:4.1f} "
-              f"{r['ms_par_image_med']:7.0f} {r['s_calcul_par_min_video']:6.0f}")
+        afficher(r)
+    for jeu in JEUX:
+        du_jeu = [p for p in parts if p["jeu"] == jeu]
+        if len(du_jeu) > 1:
+            r = resumer(du_jeu, "jeu", f"{jeu} ({len(du_jeu)} matchs)", jeu, args, commit)
+            lignes.append(r)
+            afficher(r)
 
-    # Ensemble des matchs traités
-    scores = np.concatenate([r["_scores"] for r in lignes])
-    v50 = np.concatenate([r["_v50"] for r in lignes])
-    nb_gt = sum(r["_nb_gt"] for r in lignes)
-    temps = [t for r in lignes for t in r["_temps"]]
-    med = statistics.median(temps)
-    print(f"\nEnsemble ({len(lignes)} matchs, {sum(r['images'] for r in lignes)} images) : "
-          f"rappel50 {sum(r['_tp50'] for r in lignes) / nb_gt:.1%}, "
-          f"précision50 {v50.sum() / max(len(v50), 1):.1%}, AP50 {ap(scores, v50, nb_gt):.3f}, "
-          f"rappel30 {sum(r['_tp30'] for r in lignes) / nb_gt:.1%}, "
-          f"{med:.0f} ms/image, {med / 1000 * 25 * 60:.0f} s de calcul par minute de vidéo")
+    nouveau = not chemin_csv.exists()
+    with chemin_csv.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(lignes[0]))
+        if nouveau:
+            w.writeheader()
+        w.writerows(lignes)
     print(f"Résultats ajoutés dans {chemin_csv}")
 
 

@@ -114,7 +114,9 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `scripts/calibration_brown.py` | notre calibration : modèle de Brown, rectitude des lignes, homographie, affinage conjoint |
 | `scripts/sauver_calibration.py` | écrit la calibration retenue de chaque match dans `calibrations/<match>.json` |
 | `src/calibration.py` | module du pipeline : pixel vers mètres, masque du terrain, placement des tuiles |
-| `src/reference_detection.py` | référence de détection : tuiles placées par la calibration, filtre hors terrain, rappel, précision, AP50, coût |
+| `src/detection.py` | **la** détection du pipeline (tuiles placées par la calibration, réseau ONNX, fusion, filtre hors terrain) et lecture des fichiers de détections |
+| `src/reference_detection.py` | mesure d'un détecteur par match et par jeu : rappel, précision, AP50 (seuil bas), coût, configuration complète |
+| `src/generer_detections.py` | fichiers de détections pour le suivi, toutes les images, format MOT |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
 | `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) |
@@ -209,6 +211,18 @@ Commande sur une seule ligne. YOLOv8n fp32 COCO, une image par seconde de chaque
 | Test | 88,8 % | 74,6 % | 0,767 |
 
 Coût : 549 ms par image en moyenne, soit 13,7 min de calcul par minute de vidéo.
+
+### Mesurer un détecteur
+
+    docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/reference_detection.py --modele models/yolov8n_soccertrack.onnx
+
+Par défaut : matchs de validation, une image par seconde, deux passes par image (seuil 0,25 chronométré pour le rappel, la précision et le temps ; seuil 0,001 non chronométré pour l'AP50). Résultats par match et par jeu ajoutés dans `results/detection/mesures_detection.csv`, avec la configuration et le commit.
+
+### Détections pour le suivi
+
+    docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/generer_detections.py --modele models/yolov8n_soccertrack.onnx
+
+Un fichier par match dans `results/detections/<modèle>/`, toutes les images, seuil 0,1 : `image,-1,x,y,w,h,score,-1,-1,-1` (image à partir de 0, pixels de l'image complète). Environ 55 min par match. Lecture : `from detection import lire_detections`.
 
 ### Affinage de YOLOv8n (23 nov. 2026)
 

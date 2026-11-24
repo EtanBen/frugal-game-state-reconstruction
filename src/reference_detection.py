@@ -7,6 +7,7 @@ Pour chaque match du jeu choisi (validation par défaut) :
   3. résumé par match, puis par jeu de matchs (comptes cumulés, pas des moyennes de matchs).
 
 Deux passes par image (option A, 24 nov.) :
+Détection : src/detection.py, avec la fusion des jonctions de tuiles (--fusion-ios 0.7 ; 0 = sans).
   - passe 1, au seuil d'utilisation (--conf 0.25), chronométrée : rappel, précision, temps ;
   - passe 2, au seuil très bas (--conf-ap 0.001), non chronométrée : AP50 sur toute la courbe
     rappel / précision, comme dans les articles. Le temps n'est donc jamais faussé par le seuil bas.
@@ -98,7 +99,8 @@ def controle(image, calib, tuiles, taille, gt, det, garde, chemin):
 def evaluer_match(match, args):
     calib = charger_calibration(args.calibrations, match)
     det = DetecteurTerrain(args.modele, calib, args.threads, args.chevauchement, args.marge_tuiles,
-                           args.marge_haut, args.marge_bas, args.marge_terrain, args.iou_nms)
+                           args.marge_haut, args.marge_bas, args.marge_terrain, args.iou_nms,
+                           fusion_ios=args.fusion_ios)
     gt_brut = np.loadtxt(args.st / f"{match}.txt", delimiter=",")
     capture = cv2.VideoCapture(str(args.st / "clips" / f"{match}.mp4"))
     if not capture.isOpened():
@@ -183,7 +185,7 @@ def resumer(parts, niveau, nom_match, jeu, args, commit):
         "ram_pic_mo": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 0) if resource else "",
         "threads": args.threads or os.cpu_count(),
         "conf": args.conf, "conf_ap": args.conf_ap if 0 < args.conf_ap < args.conf else "",
-        "iou_nms": args.iou_nms, "images_par_seconde": args.images_par_seconde,
+        "iou_nms": args.iou_nms, "fusion_ios": args.fusion_ios, "images_par_seconde": args.images_par_seconde,
         "chevauchement": args.chevauchement, "marge_haut": args.marge_haut, "marge_bas": args.marge_bas,
         "marge_tuiles_m": args.marge_tuiles, "marge_terrain_m": args.marge_terrain, "commit": commit,
     }
@@ -207,6 +209,8 @@ def main():
     parser.add_argument("--conf", type=float, default=0.25, help="seuil de score d'utilisation (passe 1)")
     parser.add_argument("--conf-ap", type=float, default=0.001, help="seuil très bas pour l'AP (passe 2) ; 0 = une passe")
     parser.add_argument("--iou-nms", type=float, default=0.45)
+    parser.add_argument("--fusion-ios", type=float, default=0.7,
+                        help="jonctions des tuiles : seuil d'IoS (0 = désactivé, comme avant le 24 nov.)")
     parser.add_argument("--chevauchement", type=int, default=64, help="recouvrement des tuiles (px)")
     parser.add_argument("--marge-tuiles", type=float, default=0.0, help="marge autour du terrain pour les tuiles (m)")
     parser.add_argument("--marge-haut", type=int, default=40, help="marge au-dessus du terrain pour les tuiles (px)")
@@ -238,12 +242,21 @@ def main():
             lignes.append(r)
             afficher(r)
 
-    nouveau = not chemin_csv.exists()
-    with chemin_csv.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(lignes[0]))
-        if nouveau:
+    champs = list(lignes[0])
+    anciennes = []
+    if chemin_csv.exists():
+        with chemin_csv.open(newline="", encoding="utf-8") as f:
+            lecteur = csv.DictReader(f)
+            if lecteur.fieldnames != champs:  # colonnes ajoutées depuis : on réécrit le fichier entier
+                anciennes = list(lecteur)
+                champs += [c for c in (lecteur.fieldnames or []) if c not in champs]
+    if anciennes or not chemin_csv.exists():
+        with chemin_csv.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=champs, restval="")
             w.writeheader()
-        w.writerows(lignes)
+            w.writerows(anciennes)
+    with chemin_csv.open("a", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=champs, restval="").writerows(lignes)
     print(f"Résultats ajoutés dans {chemin_csv}")
 
 

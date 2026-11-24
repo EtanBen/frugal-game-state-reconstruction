@@ -117,6 +117,8 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `src/detection.py` | **la** détection du pipeline (tuiles placées par la calibration, réseau ONNX, fusion, filtre hors terrain) et lecture des fichiers de détections |
 | `src/reference_detection.py` | mesure d'un détecteur par match et par jeu : rappel, précision, AP50 (seuil bas), coût, configuration complète |
 | `src/generer_detections.py` | fichiers de détections pour le suivi, toutes les images, format MOT |
+| `src/projection.py` | projection en mètres (pieds -> calibration) de pistes, détections ou annotations MOT ; écart en mètres avec les annotations |
+| `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
 | `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) |
@@ -212,13 +214,31 @@ Commande sur une seule ligne. YOLOv8n fp32 COCO, une image par seconde de chaque
 
 Coût : 549 ms par image en moyenne, soit 13,7 min de calcul par minute de vidéo.
 
+### Résultats sur la validation (24 nov. 2026)
+
+117093 + 132877, une image par seconde, `results/detection/mesures_detection.csv`.
+
+| Détecteur | Rappel | Précision | AP50 | Détections par image |
+|---|---|---|---|---|
+| YOLOv8n COCO | 94,1 % | 78,0 % | 0,853 | 26,5 |
+| YOLOv8n affiné sur SoccerTrack | 98,3 % | 91,9 % | 0,973 | 23,5 |
+| Affiné + fusion des jonctions de tuiles | **98,3 %** | **93,9 %** | **0,974** | 23,0 |
+
+Ce qui reste en trop est surtout l'arbitre (non annoté), voir `results/analyse_erreurs/resume.md`. Écart en mètres dû à la détection (pieds de nos boîtes contre pieds annotés) : 0,18 m en moyenne, 90 % sous 0,4 m ; la calibration (0,75 m) reste le facteur limitant.
+
+Temps : environ 500 à 560 ms par image (7 tuiles, Ryzen 5 5500U, 12 threads) ; le réseau est le même pour les trois, la fusion ne coûte rien de mesurable. Règle de mesure des temps : secteur, mode Équilibré, navigateur réduit à un onglet, rien d'autre qui calcule, variantes comparées dans la même séance (le PC chaud ralentit d'environ 10 %).
+
 ### Mesurer un détecteur
+
+Raccourci depuis la console cmd : `mesurer models\yolov8n_soccertrack.onnx` (fichier `mesurer.bat`, options du script ajoutées à la suite). Équivalent Docker :
 
     docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/reference_detection.py --modele models/yolov8n_soccertrack.onnx
 
 Par défaut : matchs de validation, une image par seconde, deux passes par image (seuil 0,25 chronométré pour le rappel, la précision et le temps ; seuil 0,001 non chronométré pour l'AP50). Résultats par match et par jeu ajoutés dans `results/detection/mesures_detection.csv`, avec la configuration et le commit.
 
 ### Détections pour le suivi
+
+Raccourci : `generer models\yolov8n_soccertrack.onnx` (fichier `generer.bat`). Équivalent Docker :
 
     docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/generer_detections.py --modele models/yolov8n_soccertrack.onnx
 

@@ -38,7 +38,8 @@ def generer(match, args, dossier):
         return
     calib = charger_calibration(args.calibrations, match)
     det = DetecteurTerrain(args.modele, calib, args.threads, args.chevauchement, args.marge_tuiles,
-                           args.marge_haut, args.marge_bas, args.marge_terrain, args.iou_nms)
+                           args.marge_haut, args.marge_bas, args.marge_terrain, args.iou_nms,
+                           fusion_ios=args.fusion_ios)
     capture = cv2.VideoCapture(str(args.st / "clips" / f"{match}.mp4"))
     if not capture.isOpened():
         raise FileNotFoundError(args.st / "clips" / f"{match}.mp4")
@@ -77,6 +78,8 @@ def main():
     parser.add_argument("--matchs", nargs="+", help="remplace --jeu par une liste de matchs")
     parser.add_argument("--conf", type=float, default=0.1, help="seuil bas de ByteTrack")
     parser.add_argument("--iou-nms", type=float, default=0.45)
+    parser.add_argument("--fusion-ios", type=float, default=0.7,
+                        help="jonctions des tuiles : seuil d'IoS (0 = désactivé, comme avant le 24 nov.)")
     parser.add_argument("--chevauchement", type=int, default=64)
     parser.add_argument("--marge-tuiles", type=float, default=0.0)
     parser.add_argument("--marge-haut", type=int, default=40)

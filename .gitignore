@@ -7,3 +7,5 @@ models/*
 *.onnx
 *.pt
 *.mp4
+# positions en mètres : régénérées en quelques secondes par src/projection.py
+results/projection/

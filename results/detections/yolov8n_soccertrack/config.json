@@ -1,0 +1,24 @@
+{
+  "st": "/app/st",
+  "calibrations": "calibrations",
+  "modele": "models/yolov8n_soccertrack.onnx",
+  "jeu": "validation",
+  "matchs": [
+    "117093",
+    "132877"
+  ],
+  "conf": 0.1,
+  "iou_nms": 0.45,
+  "chevauchement": 64,
+  "marge_tuiles": 0.0,
+  "marge_haut": 40,
+  "marge_bas": 40,
+  "marge_terrain": 3.0,
+  "threads": 0,
+  "images": 0,
+  "sortie": "results/detections",
+  "ecraser": false,
+  "commit": "b7752e0",
+  "date": "2026-11-24T10:30:30",
+  "format": "image,-1,x,y,w,h,score,-1,-1,-1 ; image à partir de 0 ; pixels de l'image complète"
+}

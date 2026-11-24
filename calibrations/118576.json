@@ -1,0 +1,42 @@
+{
+  "match": "118576",
+  "date": "2026-11-19",
+  "modele": "Brown k1 k2 k3 p1, centre estimé, rectitude + homographie + affinage conjoint",
+  "taille_image": [
+    4096,
+    1080
+  ],
+  "repere_terrain": "origine au coin, x de 0 à 105 m, y de 0 à 68 m (mêmes conventions que les points annotés)",
+  "distorsion": {
+    "k1": 0.5297561147563346,
+    "k2": 0.9586431970099586,
+    "k3": 0.4508881064393947,
+    "p1": -0.08600403029546011,
+    "p2": 0.0,
+    "cx": 2054.7301090247756,
+    "cy": 394.9177350224977,
+    "s": 2048.0
+  },
+  "G_image_corrigee_vers_terrain": [
+    [
+      -0.5166082213171251,
+      -3.5072239661541293,
+      1058.5901342828552
+    ],
+    [
+      -0.04020487424827378,
+      -5.865285234405228,
+      941.8832769414307
+    ],
+    [
+      -0.00029383430997967407,
+      -0.0684871141498488,
+      1.0
+    ]
+  ],
+  "signe_w_terrain": -1,
+  "erreur_points_annotes_m": {
+    "moyenne": 0.6762285079694367,
+    "max": 2.282302965089068
+  }
+}

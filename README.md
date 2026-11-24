@@ -112,8 +112,15 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `scripts/calibration_reference.py` | reproduit la calibration officielle (fisheye OpenCV) et mesure son erreur en mètres |
 | `scripts/calibration_coefs.py` | modèle fisheye avec 2, 3 ou 4 coefficients |
 | `scripts/calibration_brown.py` | notre calibration : modèle de Brown, rectitude des lignes, homographie, affinage conjoint |
+| `scripts/sauver_calibration.py` | écrit la calibration retenue de chaque match dans `calibrations/<match>.json` |
+| `src/calibration.py` | module du pipeline : pixel vers mètres, masque du terrain, placement des tuiles |
+| `src/reference_detection.py` | référence de détection : tuiles placées par la calibration, filtre hors terrain, rappel, précision, AP50, coût |
+| `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
+| `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
+| `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) |
+| `calibrations/` | calibration de chaque match (JSON) |
 | `results/` | CSV de mesures et images (détection, calibration) |
-| `models/`, `data/` | non versionnés ; les modèles se régénèrent avec `src/export_yolo.py` |
+| `models/`, `data/` | non versionnés ; le modèle COCO se régénère avec `src/export_yolo.py`, le modèle affiné avec le notebook |
 
 ### Installation (hors Docker)
 
@@ -178,3 +185,38 @@ Premiers résultats (29 oct. 2026, Ryzen 5 5500U, YOLOv8n fp32, extrait 117093, 
 | Tuiles 640 (7 tuiles) | 92,4 % | 845 | 1268 |
 
 Règle de mesure : toujours le même clip, la même machine et le même nombre de threads ; les chiffres comparés entre eux viennent de la même exécution.
+
+### Jeux de matchs
+
+Découpage officiel de SoccerTrack v2 (page du jeu de données sur Hugging Face). On ajuste sur l'entraînement, on choisit sur la validation, le test reste verrouillé jusqu'à la fin.
+
+| Jeu | Matchs |
+|---|---|
+| Entraînement | 117092, 118575, 118576, 118577, 118578, 128058 |
+| Validation | 117093, 132877 |
+| Test | 128057, 132831 |
+
+### Référence de détection (19 nov. 2026)
+
+    docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/reference_detection.py --controle
+
+Commande sur une seule ligne. YOLOv8n fp32 COCO, une image par seconde de chaque extrait, Ryzen 5 5500U, 12 threads. Détail par match dans `results/detection/`.
+
+| Jeu | Rappel (IoU 0,5) | Précision | AP50 |
+|---|---|---|---|
+| Entraînement | 87,3 % | 81,1 % | 0,775 |
+| Validation | 94,1 % | 78,0 % | 0,834 |
+| Test | 88,8 % | 74,6 % | 0,767 |
+
+Coût : 549 ms par image en moyenne, soit 13,7 min de calcul par minute de vidéo.
+
+### Affinage de YOLOv8n (23 nov. 2026)
+
+1. Préparer les tuiles (environ 10 min, sortie dans `PER/data/yolo_soccertrack`, environ 4,5 Go) :
+
+        python scripts\preparer_dataset_yolo.py --controle
+
+2. Envoyer le dossier zippé sur Kaggle comme jeu de données privé, puis lancer `notebooks/affinage_yolov8n_kaggle.ipynb` avec un GPU et Internet (« Save & Run All »).
+3. Placer `yolov8n_soccertrack.onnx` dans `models/`. Courbes d'apprentissage et exemples dans `results/affinage/`.
+
+Sur les tuiles de validation (métriques d'Ultralytics, non comparables à la référence) : précision 95,2 %, rappel 97,2 %, mAP50 0,981.

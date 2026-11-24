@@ -93,7 +93,6 @@ def elargir(b, e):
     return b + e * np.hstack([-w, -h, w, h])
 
 
-# couleurs BGR (classe = 2*équipe + gardien) : A rouge, gardien A orange, B bleu, gardien B cyan
 COULEURS = {0: (255, 255, 255), 1: (150, 150, 150), 2: (200, 80, 0), 3: (255, 200, 120)}
 
 def couleur(p):
@@ -138,7 +137,9 @@ def main():
     parser.add_argument("--bruit", type=float, default=0.0, help="gt : bruit gaussien sur les boîtes (px)")
     parser.add_argument("--perte", type=float, default=0.0, help="gt : probabilité de rater un joueur")
     parser.add_argument("--equipes", type=Path, help="gt : CSV numero;equipe;gardien")
-    parser.add_argument("--expansion", type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
+    parser.add_argument("--memoire", type=float, default=5.0,
+                        help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
+    parser.add_argument("--expansion" , type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
     parser.add_argument("--modele", type=Path, default=Path("models/yolov8n_fp32.onnx"))
     parser.add_argument("--bande", type=int, nargs=4, default=[80, 720, 256, 3840])
     parser.add_argument("--largeur", type=int, default=2048, help="largeur de la vidéo de sortie")
@@ -160,7 +161,8 @@ def main():
     args.outdir.mkdir(parents=True, exist_ok=True)
     sortie = args.outdir / f"suivi_{args.video.stem}_{args.source}_k{args.k}.mp4"
     ecrivain = None
-    suivi, temps = ByteTrack(expansion=args.expansion), []
+    suivi = ByteTrack(expansion=args.expansion, max_perdue=int(args.memoire * fps))
+    temps = []
 
     for n in range(args.images):
         ok, image = capture.read()

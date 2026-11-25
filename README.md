@@ -121,7 +121,7 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
-| `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) |
+| `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) : lit un fichier de détections, détecte en direct ou part des annotations ; écrit les pistes (MOT), les positions en mètres et, en option, la vidéo annotée |
 | `calibrations/` | calibration de chaque match (JSON) |
 | `results/` | CSV de mesures et images (détection, calibration) |
 | `models/`, `data/` | non versionnés ; le modèle COCO se régénère avec `src/export_yolo.py`, le modèle affiné avec le notebook |
@@ -243,6 +243,12 @@ Raccourci : `generer models\yolov8n_soccertrack.onnx` (fichier `generer.bat`). �
     docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/generer_detections.py --modele models/yolov8n_soccertrack.onnx
 
 Un fichier par match dans `results/detections/<modèle>/`, toutes les images, seuil 0,1 : `image,-1,x,y,w,h,score,-1,-1,-1` (image à partir de 0, pixels de l'image complète). Environ 55 min par match. Lecture : `from detection import lire_detections`.
+
+### Suivi (pipeline complet)
+
+    python src/track.py --match 117093 --source fichier --detections results/detections/yolov8n_soccertrack/117093.txt
+
+Sorties dans `results/suivi/<source>_k<k>/` : `<match>.txt` (pistes MOT, image à partir de 0), `<match>_positions.csv` (mètres, origine au coin), `<match>.mp4` avec `--video-sortie`. Options : `--k 5` (une image sur 5 détectée), `--source yolo` (détection en direct), `--source gt` (annotations, avec `--bruit` et `--perte`), `--images 500`. La mémoire d'un joueur perdu (`--memoire`, 5 s) est comptée en images, quel que soit k.
 
 ### Affinage de YOLOv8n (23 nov. 2026)
 

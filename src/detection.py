@@ -33,8 +33,6 @@ import numpy as np
 
 import cv2
 
-from test_panorama import Detecteur
-
 
 class DetecteurTerrain:
     """Détecteur par tuiles placées sur le terrain d'un match, avec filtre hors terrain."""
@@ -42,6 +40,7 @@ class DetecteurTerrain:
     def __init__(self, modele, calib, threads=0, chevauchement=64, marge_tuiles=0.0,
                  marge_haut=40, marge_bas=40, marge_terrain=3.0, iou_nms=0.45, max_par_tuile=300,
                  fusion_ios=0.7):
+        from test_panorama import Detecteur  # importé ici : onnxruntime n'est utile que pour détecter
         self.reseau = Detecteur(Path(modele), threads)
         self.calib = calib
         self.taille = self.reseau.taille

@@ -118,6 +118,7 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `src/reference_detection.py` | mesure d'un détecteur par match et par jeu : rappel, précision, AP50 (seuil bas), coût, configuration complète |
 | `src/generer_detections.py` | fichiers de détections pour le suivi, toutes les images, format MOT |
 | `src/projection.py` | projection en mètres (pieds -> calibration) de pistes, détections ou annotations MOT ; écart en mètres avec les annotations |
+| `src/mini_carte.py` | mini-carte vue de dessus à partir des positions en mètres du suivi (vidéo, ou image PNG pour les diapositives), avec la vidéo d'origine au-dessus en option |
 | `src/evaluer_suivi.py` | HOTA, DetA, AssA, MOTA, IDF1 du suivi avec TrackEval (`pip install git+https://github.com/JonathonLuiten/TrackEval.git`) ; résultats dans `results/evaluation_suivi.csv` |
 | `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
@@ -250,6 +251,8 @@ Un fichier par match dans `results/detections/<modèle>/`, toutes les images, se
     python src/track.py --match 117093 --source fichier --detections results/detections/yolov8n_soccertrack/117093.txt
 
 Sorties dans `results/suivi/<source>_k<k>/` : `<match>.txt` (pistes MOT, image à partir de 0), `<match>_positions.csv` (mètres, origine au coin), `<match>.mp4` avec `--video-sortie`. Options : `--k 5` (une image sur 5 détectée), `--source yolo` (détection en direct), `--source gt` (annotations, avec `--bruit` et `--perte`), `--images 500`. La mémoire d'un joueur perdu (`--memoire`, 5 s) est comptée en images, quel que soit k.
+
+Mini-carte : `python src/mini_carte.py --match 117093 --positions results/suivi/fichier_k1/117093_positions.csv --images 750 --avec-video --annotations` (30 s de vidéo ; `--png 300` pour une seule image).
 
 Évaluation (HOTA) : `python src/evaluer_suivi.py --pistes results/suivi/fichier_k1` (matchs de validation par défaut ; `--pistes results/suivi/gt_k1` sert de test et doit donner presque 100 %).
 

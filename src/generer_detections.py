@@ -78,6 +78,9 @@ def main():
     parser.add_argument("--matchs", nargs="+", help="remplace --jeu par une liste de matchs")
     parser.add_argument("--conf", type=float, default=0.1, help="seuil bas de ByteTrack")
     parser.add_argument("--iou-nms", type=float, default=0.45)
+    parser.add_argument("--commit", default=None,
+                        help="commit du code mesuré (donné par mesurer.bat / generer.bat, avec +modifs si le code "
+                             "n'est pas commité) ; par défaut lu dans .git, sans voir les modifications")
     parser.add_argument("--fusion-ios", type=float, default=0.7,
                         help="jonctions des tuiles : seuil d'IoS (0 = désactivé, comme avant le 24 nov.)")
     parser.add_argument("--chevauchement", type=int, default=64)
@@ -95,7 +98,7 @@ def main():
     dossier.mkdir(parents=True, exist_ok=True)
     matchs = args.matchs or matchs_du_jeu(args.jeu)
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    config.update({"matchs": matchs, "commit": commit_git("."),
+    config.update({"matchs": matchs, "commit": args.commit or commit_git("."),
                    "date": datetime.now().isoformat(timespec="seconds"),
                    "format": "image,-1,x,y,w,h,score,-1,-1,-1 ; image à partir de 0 ; pixels de l'image complète"})
     (dossier / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")

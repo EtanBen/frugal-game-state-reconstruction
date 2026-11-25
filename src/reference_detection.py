@@ -209,6 +209,9 @@ def main():
     parser.add_argument("--conf", type=float, default=0.25, help="seuil de score d'utilisation (passe 1)")
     parser.add_argument("--conf-ap", type=float, default=0.001, help="seuil très bas pour l'AP (passe 2) ; 0 = une passe")
     parser.add_argument("--iou-nms", type=float, default=0.45)
+    parser.add_argument("--commit", default=None,
+                        help="commit du code mesuré (donné par mesurer.bat / generer.bat, avec +modifs si le code "
+                             "n'est pas commité) ; par défaut lu dans .git, sans voir les modifications")
     parser.add_argument("--fusion-ios", type=float, default=0.7,
                         help="jonctions des tuiles : seuil d'IoS (0 = désactivé, comme avant le 24 nov.)")
     parser.add_argument("--chevauchement", type=int, default=64, help="recouvrement des tuiles (px)")
@@ -222,7 +225,7 @@ def main():
     args = parser.parse_args()
     args.sortie.mkdir(parents=True, exist_ok=True)
     matchs = args.matchs or matchs_du_jeu(args.jeu)
-    commit = commit_git(".")
+    commit = args.commit or commit_git(".")
     chemin_csv = args.sortie / "mesures_detection.csv"
 
     print(f"Modèle {args.modele.name}, matchs {' '.join(matchs)}, commit {commit}")

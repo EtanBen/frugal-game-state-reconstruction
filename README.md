@@ -226,7 +226,7 @@ Coût : 549 ms par image en moyenne, soit 13,7 min de calcul par minute de vidé
 
 Ce qui reste en trop est surtout l'arbitre (non annoté), voir `results/analyse_erreurs/resume.md`. Écart en mètres dû à la détection (pieds de nos boîtes contre pieds annotés) : 0,18 m en moyenne, 90 % sous 0,4 m ; la calibration (0,75 m) reste le facteur limitant.
 
-Temps : environ 500 à 560 ms par image (7 tuiles, Ryzen 5 5500U, 12 threads) ; le réseau est le même pour les trois, la fusion ne coûte rien de mesurable. Règle de mesure des temps : secteur, mode Équilibré, navigateur réduit à un onglet, rien d'autre qui calcule, variantes comparées dans la même séance (le PC chaud ralentit d'environ 10 %).
+Temps : environ 500 à 560 ms par image (7 tuiles, Ryzen 5 5500U, 12 threads) ; le réseau est le même pour les trois, la fusion ne coûte rien de mesurable. Règle de mesure des temps : secteur, mode Équilibré, navigateur réduit à un onglet, rien d'autre qui calcule, variantes comparées dans la même séance (le PC chaud ralentit d'environ 10 %). Committer le code avant une mesure qu'on garde : `mesurer.bat` et `generer.bat` notent le commit dans le CSV, suivi de `+modifs` si `src`, `scripts` ou `calibrations` ont des modifications non commitées.
 
 ### Mesurer un détecteur
 

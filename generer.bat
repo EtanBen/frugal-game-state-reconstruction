@@ -25,7 +25,13 @@ set RESTE=%RESTE% %1
 goto boucle
 :lancer
 pushd "%DEPOT%"
-echo docker run ... python src/generer_detections.py --modele %MODELE%%RESTE%
-docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/generer_detections.py --modele %MODELE%%RESTE%
+rem Commit du code, avec +modifs si src, scripts ou calibrations ont des modifications non commitees
+set COMMIT=inconnu
+for /f %%i in ('git rev-parse --short HEAD 2^>nul') do set COMMIT=%%i
+git diff --quiet HEAD -- src scripts calibrations 2>nul
+if errorlevel 1 set COMMIT=%COMMIT%+modifs
+if not "%COMMIT:+modifs=%"=="%COMMIT%" echo Attention : code non commite, la mesure sera notee %COMMIT%
+echo docker run ... python src/generer_detections.py --modele %MODELE% --commit %COMMIT%%RESTE%
+docker run --rm -v "%cd%:/app" -v "%cd%\..\data\SoccerTrackV2\mot:/app/st" per-frugal python src/generer_detections.py --modele %MODELE% --commit %COMMIT%%RESTE%
 popd
 endlocal

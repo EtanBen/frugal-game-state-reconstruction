@@ -13,6 +13,7 @@ Sorties dans results/suivi/<source>_k<k>/ :
                          (image à partir de 0, comme les annotations ; pixels de l'image complète)
   <match>_positions.csv  positions en mètres (src/projection.py) : image, id, x_m, y_m
   <match>.mp4            vidéo annotée (si --video-sortie)
+  <match>_config.json    réglages du suivi, nombre d'identifiants, commit (lu par src/evaluer_suivi.py)
 
 Utilisation (console ou Docker, depuis le dossier du dépôt) :
     python src/track.py --match 117093 --source fichier --detections results/detections/yolov8n_soccertrack/117093.txt
@@ -259,6 +260,12 @@ def main():
     if ecrivain:
         ecrivain.release()
 
+    from detection import commit_git
+    import json
+    config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    config.update({"images_traitees": n + 1, "identifiants": suivi.suivant - 1, "commit": commit_git(racine),
+                   "format": "image,id,x,y,w,h,-1,-1,-1,-1 ; image à partir de 0"})
+    (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
     sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
     sortie_pos.write_text("\n".join(lignes_pos) + "\n", encoding="utf-8")
     print(f"\nIdentifiants créés : {suivi.suivant - 1} (idéal : 22)")

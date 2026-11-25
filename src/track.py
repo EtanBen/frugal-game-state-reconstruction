@@ -1,15 +1,25 @@
-r"""Suivi multi-joueurs (ByteTrack simplifié : Kalman + algorithme hongrois) et vidéo annotée.
+r"""Suivi multi-joueurs (ByteTrack simplifié : Kalman + algorithme hongrois), positions en mètres, vidéo annotée.
 
-Deux sources de boîtes :
-  gt   : vérité terrain SoccerTrack v2 (détecteur parfait), avec option de bruit et de pertes
-  yolo : YOLO par tuiles (même code que test_panorama.py)
+Sources de boîtes :
+  fichier : fichier de détections (src/generer_detections.py), sans relancer le réseau : le plus rapide
+            pour régler le suivi ;
+  yolo    : détection en direct avec src/detection.py (tuiles placées par la calibration, fusion des
+            jonctions, filtre hors terrain), comme dans le pipeline final ;
+  gt      : vérité terrain SoccerTrack v2 (détecteur parfait), avec option de bruit et de pertes.
 Le pas temporel --k ne détecte qu'une image sur k : entre deux, les pistes sont seulement prédites.
 
-Utilisation (dans le conteneur) :
-    python src/track.py --video st/clips/117093.mp4 --gt st/117093.txt --source gt --images 250
-    python src/track.py --video st/clips/117093.mp4 --gt st/117093.txt --source gt --k 5 --bruit 2 --perte 0.1
-    python src/track.py --video st/clips/117093.mp4 --source yolo --images 125
-Résultat : results/suivi_<source>_k<k>.mp4
+Sorties dans results/suivi/<source>_k<k>/ :
+  <match>.txt            pistes au format MOT : image, id, x, y, w, h, -1, -1, -1, -1
+                         (image à partir de 0, comme les annotations ; pixels de l'image complète)
+  <match>_positions.csv  positions en mètres (src/projection.py) : image, id, x_m, y_m
+  <match>.mp4            vidéo annotée (si --video-sortie)
+
+Utilisation (console ou Docker, depuis le dossier du dépôt) :
+    python src/track.py --match 117093 --source fichier --detections results/detections/yolov8n_soccertrack/117093.txt
+    python src/track.py --match 117093 --source fichier --detections ... --k 5 --images 500 --video-sortie
+    python src/track.py --match 117093 --source gt --k 5 --bruit 2 --perte 0.1
+    python src/track.py --match 117093 --source yolo --modele models/yolov8n_soccertrack.onnx --images 125
+--images 0 = tout l'extrait. Sans --video-sortie et sans --source yolo, la vidéo n'est pas lue (très rapide).
 """
 
 import argparse
@@ -20,14 +30,16 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from calibration import charger_calibration
 from kalman import KalmanBox, cxcyah_to_xyxy, xyxy_to_cxcyah
-from test_panorama import iou
+from projection import iou, projeter  # pas de test_panorama ici : onnxruntime seulement pour --source yolo
 
 
 class Piste:
     def __init__(self, kf, boite, ident, classe=-1):
         self.mean, self.cov = kf.initiate(xyxy_to_cxcyah(boite))
         self.id, self.perdue, self.trace = ident, 0, []
+        self.vue = 0           # numéro de la dernière image où la piste a été associée à une détection
         self.classe = classe   # 2*équipe + gardien (A=0, B=1), -1 si inconnue
 
     def boite(self):
@@ -38,6 +50,7 @@ class ByteTrack:
     def __init__(self, seuil_haut=0.5, seuil_bas=0.1, iou_min=0.2, max_perdue=50, expansion=0.0):
         self.kf, self.pistes, self.suivant, self.expansion = KalmanBox(), [], 1, expansion
         self.seuil_haut, self.seuil_bas, self.iou_min, self.max_perdue = seuil_haut, seuil_bas, iou_min, max_perdue
+        self.image = -1        # numéro de l'image courante (une par appel à etape, détectée ou non)
 
     def _associer(self, pistes, boites, iou_min, classes):
         """Algorithme hongrois sur 1 - IoU. Renvoie paires, pistes libres, détections libres.
@@ -57,7 +70,10 @@ class ByteTrack:
                 [j for j in range(len(boites)) if j not in prises_d])
 
     def etape(self, boites=None, scores=None, classes=None):
-        """Une image : prédiction, puis association si des détections sont fournies (sinon image sautée)."""
+        """Une image : prédiction, puis association si des détections sont fournies (sinon image sautée).
+        max_perdue compte des IMAGES (pas des détections) : une piste non revue depuis plus de max_perdue
+        images est oubliée, quel que soit k. Renvoie les pistes associées lors de la dernière détection."""
+        self.image += 1
         for p in self.pistes:
             p.mean, p.cov = self.kf.predict(p.mean, p.cov)
             p.mean[3] = max(p.mean[3], 1.0)
@@ -71,15 +87,17 @@ class ByteTrack:
             # 2) détections peu sûres avec les pistes restées seules
             paires2, perdues, _ = self._associer(restantes, bb, 0.5, cb)
             for p, j in paires:
-                p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bh[j])); p.perdue = 0
+                p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bh[j])); p.perdue = 0; p.vue = self.image
             for p, j in paires2:
-                p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bb[j])); p.perdue = 0
+                p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bb[j])); p.perdue = 0; p.vue = self.image
             for p in perdues:
                 p.perdue += 1
             # 3) nouvelles pistes pour les détections sûres non associées
             for j in libres:
-                self.pistes.append(Piste(self.kf, bh[j], self.suivant, ch[j])); self.suivant += 1
-        self.pistes = [p for p in self.pistes if p.perdue <= self.max_perdue]
+                nouvelle = Piste(self.kf, bh[j], self.suivant, ch[j])
+                nouvelle.vue = self.image
+                self.pistes.append(nouvelle); self.suivant += 1
+        self.pistes = [p for p in self.pistes if self.image - p.vue <= self.max_perdue]
         for p in self.pistes:
             b = p.boite()
             p.trace = (p.trace + [((b[0] + b[2]) / 2, b[3])])[-50:]   # pieds du joueur
@@ -127,47 +145,79 @@ def dessiner(image, pistes, bandeau):
     return image
 
 
+def lire_gt(chemin):
+    return np.loadtxt(chemin, delimiter=",")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Suivi ByteTrack simplifié + vidéo annotée")
-    parser.add_argument("--video", type=Path, required=True)
-    parser.add_argument("--gt", type=Path, help="annotations MOT (obligatoire avec --source gt)")
-    parser.add_argument("--source", choices=["gt", "yolo"], default="gt")
-    parser.add_argument("--images", type=int, default=250, help="nombre d'images traitées depuis le début")
+    racine = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--match", required=True, help="numéro du match (calibration, annotations, clip)")
+    parser.add_argument("--source", choices=["fichier", "yolo", "gt"], default="fichier")
+    parser.add_argument("--detections", type=Path, help="fichier de détections (avec --source fichier)")
+    parser.add_argument("--st", type=Path, default=racine.parent / "data" / "SoccerTrackV2" / "mot",
+                        help="dossier mot/ de SoccerTrack v2 (annotations <match>.txt et clips/<match>.mp4)")
+    parser.add_argument("--calibrations", type=Path, default=racine / "calibrations")
+    parser.add_argument("--images", type=int, default=0, help="nombre d'images traitées depuis le début (0 = toutes)")
     parser.add_argument("--k", type=int, default=1, help="on ne détecte qu'une image sur k")
+    parser.add_argument("--conf", type=float, default=0.1, help="seuil de score des détections lues ou calculées")
     parser.add_argument("--bruit", type=float, default=0.0, help="gt : bruit gaussien sur les boîtes (px)")
     parser.add_argument("--perte", type=float, default=0.0, help="gt : probabilité de rater un joueur")
     parser.add_argument("--equipes", type=Path, help="gt : CSV numero;equipe;gardien")
     parser.add_argument("--memoire", type=float, default=5.0,
                         help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
-    parser.add_argument("--expansion" , type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
-    parser.add_argument("--modele", type=Path, default=Path("models/yolov8n_fp32.onnx"))
-    parser.add_argument("--bande", type=int, nargs=4, default=[80, 720, 256, 3840])
+    parser.add_argument("--expansion", type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
+    parser.add_argument("--modele", type=Path, default=racine / "models" / "yolov8n_soccertrack.onnx")
+    parser.add_argument("--video-sortie", action="store_true", help="écrit la vidéo annotée")
     parser.add_argument("--largeur", type=int, default=2048, help="largeur de la vidéo de sortie")
-    parser.add_argument("--outdir", type=Path, default=Path("results"))
+    parser.add_argument("--outdir", type=Path, default=racine / "results" / "suivi")
     args = parser.parse_args()
 
+    calib = charger_calibration(args.calibrations, args.match)
     rng = np.random.default_rng(0)
+    vide = (np.zeros((0, 4)), np.zeros(0))
+    equipes = {}
     if args.source == "gt":
-        if args.gt is None:
-            raise SystemExit("--gt est obligatoire avec --source gt")
-        gt = np.loadtxt(args.gt, delimiter=",")
+        gt = lire_gt(args.st / f"{args.match}.txt")
         equipes = lire_equipes(args.equipes) if args.equipes else {}
+        total = int(gt[:, 0].max()) + 1
+    elif args.source == "fichier":
+        if args.detections is None:
+            raise SystemExit("--detections est obligatoire avec --source fichier")
+        from detection import lire_detections
+        dets = lire_detections(args.detections, args.conf)
+        total = int(np.loadtxt(args.st / f"{args.match}.txt", delimiter=",", usecols=0).max()) + 1
     else:
-        from test_panorama import Detecteur, detecter_tuiles
-        detecteur = Detecteur(args.modele, 0)
+        from detection import DetecteurTerrain
+        detecteur = DetecteurTerrain(args.modele, calib)
+        total = None
+    lire_video = args.video_sortie or args.source == "yolo"
+    capture = None
+    fps = 25.0
+    if lire_video:
+        capture = cv2.VideoCapture(str(args.st / "clips" / f"{args.match}.mp4"))
+        if not capture.isOpened():
+            raise FileNotFoundError(args.st / "clips" / f"{args.match}.mp4")
+        fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
+        total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) if total is None else total
+    if args.images:
+        total = min(total, args.images)
 
-    capture = cv2.VideoCapture(str(args.video))
-    fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
-    args.outdir.mkdir(parents=True, exist_ok=True)
-    sortie = args.outdir / f"suivi_{args.video.stem}_{args.source}_k{args.k}.mp4"
+    dossier = args.outdir / f"{args.source}_k{args.k}"
+    dossier.mkdir(parents=True, exist_ok=True)
+    sortie_mot = dossier / f"{args.match}.txt"
+    sortie_pos = dossier / f"{args.match}_positions.csv"
+    sortie_video = dossier / f"{args.match}.mp4"
     ecrivain = None
-    suivi = ByteTrack(expansion=args.expansion, max_perdue=int(args.memoire * fps))
-    temps = []
+    suivi = ByteTrack(expansion=args.expansion, max_perdue=int(round(args.memoire * fps)))
+    temps, lignes_mot, lignes_pos = [], [], ["image,id,x_m,y_m"]
 
-    for n in range(args.images):
-        ok, image = capture.read()
-        if not ok:
-            break
+    for n in range(total):
+        image = None
+        if capture is not None:
+            ok, image = capture.read()
+            if not ok:
+                break
         boites = scores = classes = None
         if n % args.k == 0:
             if args.source == "gt":
@@ -178,29 +228,42 @@ def main():
                 boites, classes = boites[garde], classes[garde]
                 boites = boites + rng.normal(0, args.bruit, boites.shape)
                 scores = np.ones(len(boites))
+            elif args.source == "fichier":
+                boites, scores = dets.get(n, vide)  # image absente du fichier = aucune détection (pas None)
             else:
-                boites, scores = detecter_tuiles(detecteur, image, args.bande, 0.1, 0.45)
+                boites, scores = detecteur.detecter(image, args.conf)
         t0 = time.perf_counter()
         pistes = suivi.etape(boites, scores, classes)
         temps.append((time.perf_counter() - t0) * 1000)
 
-        bandeau = (f"{args.source} | image {n} | k={args.k} | {len(pistes)} joueurs suivis | "
-                   f"{suivi.suivant - 1} identifiants crees")
-        image = dessiner(image, pistes, bandeau)
-        h = int(image.shape[0] * args.largeur / image.shape[1])
-        image = cv2.resize(image, (args.largeur, h))
-        if ecrivain is None:
-            ecrivain = cv2.VideoWriter(str(sortie), cv2.VideoWriter_fourcc(*"mp4v"), fps, (args.largeur, h))
-        ecrivain.write(image)
-        if n % 25 == 0:
-            print(f"image {n}/{args.images} : {len(pistes)} joueurs suivis, {suivi.suivant - 1} identifiants")
-    capture.release()
+        if pistes:
+            b = np.array([p.boite() for p in pistes])
+            pos = projeter(calib, b)
+            for p, (x1, y1, x2, y2), (xm, ym) in zip(pistes, b, pos):
+                lignes_mot.append(f"{n},{p.id},{x1:.2f},{y1:.2f},{x2 - x1:.2f},{y2 - y1:.2f},-1,-1,-1,-1")
+                lignes_pos.append(f"{n},{p.id},{xm:.2f},{ym:.2f}")
+
+        if args.video_sortie:
+            bandeau = (f"{args.source} | image {n} | k={args.k} | {len(pistes)} joueurs suivis | "
+                       f"{suivi.suivant - 1} identifiants crees")
+            image = dessiner(image, pistes, bandeau)
+            h = int(image.shape[0] * args.largeur / image.shape[1])
+            image = cv2.resize(image, (args.largeur, h))
+            if ecrivain is None:
+                ecrivain = cv2.VideoWriter(str(sortie_video), cv2.VideoWriter_fourcc(*"mp4v"), fps, (args.largeur, h))
+            ecrivain.write(image)
+        if n % 500 == 0:
+            print(f"image {n}/{total} : {len(pistes)} joueurs suivis, {suivi.suivant - 1} identifiants")
+    if capture is not None:
+        capture.release()
     if ecrivain:
         ecrivain.release()
 
-    print(f"\nIdentifiants créés : {suivi.suivant - 1} (idéal : 22 avec la vérité terrain)")
+    sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
+    sortie_pos.write_text("\n".join(lignes_pos) + "\n", encoding="utf-8")
+    print(f"\nIdentifiants créés : {suivi.suivant - 1} (idéal : 22)")
     print(f"Coût du suivi seul : {np.median(temps):.2f} ms/image (médiane)")
-    print(f"[OK] vidéo : {sortie}")
+    print(f"[OK] pistes : {sortie_mot}\n[OK] positions : {sortie_pos}" + (f"\n[OK] vidéo : {sortie_video}" if args.video_sortie else ""))
 
 
 if __name__ == "__main__":

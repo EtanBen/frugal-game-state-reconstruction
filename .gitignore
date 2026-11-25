@@ -9,3 +9,5 @@ models/*
 *.mp4
 # positions en mètres : régénérées en quelques secondes par src/projection.py
 results/projection/
+# pistes et positions du suivi : régénérées en moins d'une minute par src/track.py
+results/suivi/

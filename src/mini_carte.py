@@ -1,6 +1,6 @@
 r"""Mini-carte : vue de dessus du terrain avec les joueurs suivis, à partir des positions en mètres.
 
-Entrée : <match>_positions.csv écrit par src/track.py (image, id, x_m, y_m ; origine au coin,
+Entrée : <match>_positions.csv écrit par src/track.py, déjà lissé dans le temps (image, id, x_m, y_m ; origine au coin,
 y = 0 sur la ligne de touche opposée à la caméra, donc en haut de la carte comme dans l'image).
 Sortie : une vidéo (et, en option, une image PNG pour les diapositives), avec au choix la vidéo
 d'origine au-dessus de la carte (--avec-video), pour montrer le pipeline complet :

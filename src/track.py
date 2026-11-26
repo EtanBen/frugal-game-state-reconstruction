@@ -11,7 +11,9 @@ Le pas temporel --k ne détecte qu'une image sur k : entre deux, les pistes sont
 Sorties dans results/suivi/<source>_k<k>/ :
   <match>.txt            pistes au format MOT : image, id, x, y, w, h, -1, -1, -1, -1
                          (image à partir de 0, comme les annotations ; pixels de l'image complète)
-  <match>_positions.csv  positions en mètres (src/projection.py) : image, id, x_m, y_m
+  <match>_positions.csv  positions en mètres (src/projection.py), lissées dans le temps (--lissage, 1 s) :
+                         image, id, x_m, y_m
+  <match>_positions_brutes.csv  les mêmes, sans lissage
   <match>.mp4            vidéo annotée (si --video-sortie)
   <match>_config.json    réglages du suivi, nombre d'identifiants, commit (lu par src/evaluer_suivi.py)
 
@@ -33,6 +35,7 @@ from scipy.optimize import linear_sum_assignment
 
 from calibration import charger_calibration
 from kalman import KalmanBox, cxcyah_to_xyxy, xyxy_to_cxcyah
+from lissage import lisser
 from projection import iou, projeter  # pas de test_panorama ici : onnxruntime seulement pour --source yolo
 
 
@@ -168,6 +171,8 @@ def main():
     parser.add_argument("--memoire", type=float, default=5.0,
                         help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
     parser.add_argument("--expansion", type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
+    parser.add_argument("--lissage", type=float, default=1.0,
+                        help="lissage des positions en mètres (Savitzky-Golay, fenêtre en secondes ; 0 = aucun)")
     parser.add_argument("--modele", type=Path, default=racine / "models" / "yolov8n_soccertrack.onnx")
     parser.add_argument("--video-sortie", action="store_true", help="écrit la vidéo annotée")
     parser.add_argument("--largeur", type=int, default=2048, help="largeur de la vidéo de sortie")
@@ -211,7 +216,7 @@ def main():
     sortie_video = dossier / f"{args.match}.mp4"
     ecrivain = None
     suivi = ByteTrack(expansion=args.expansion, max_perdue=int(round(args.memoire * fps)))
-    temps, lignes_mot, lignes_pos = [], [], ["image,id,x_m,y_m"]
+    temps, lignes_mot, positions = [], [], []
 
     for n in range(total):
         image = None
@@ -242,7 +247,7 @@ def main():
             pos = projeter(calib, b)
             for p, (x1, y1, x2, y2), (xm, ym) in zip(pistes, b, pos):
                 lignes_mot.append(f"{n},{p.id},{x1:.2f},{y1:.2f},{x2 - x1:.2f},{y2 - y1:.2f},-1,-1,-1,-1")
-                lignes_pos.append(f"{n},{p.id},{xm:.2f},{ym:.2f}")
+                positions.append((n, p.id, xm, ym))
 
         if args.video_sortie:
             bandeau = (f"{args.source} | image {n} | k={args.k} | {len(pistes)} joueurs suivis | "
@@ -267,7 +272,15 @@ def main():
                    "format": "image,id,x,y,w,h,-1,-1,-1,-1 ; image à partir de 0"})
     (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
     sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
-    sortie_pos.write_text("\n".join(lignes_pos) + "\n", encoding="utf-8")
+    positions = np.array(positions, dtype=float).reshape(-1, 4)
+    def ecrire_positions(chemin, tableau):
+        lignes = ["image,id,x_m,y_m"] + [f"{int(a)},{int(b)},{c:.2f},{d:.2f}" for a, b, c, d in tableau]
+        chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+    ecrire_positions(dossier / f"{args.match}_positions_brutes.csv", positions)
+    if args.lissage > 0:  # choix du 26 nov. : Savitzky-Golay sur 1 s (validation)
+        fenetre = int(round(args.lissage * fps)) | 1
+        positions = lisser(positions, fenetre, "savgol")
+    ecrire_positions(sortie_pos, positions)
     print(f"\nIdentifiants créés : {suivi.suivant - 1} (idéal : 22)")
     print(f"Coût du suivi seul : {np.median(temps):.2f} ms/image (médiane)")
     print(f"[OK] pistes : {sortie_mot}\n[OK] positions : {sortie_pos}" + (f"\n[OK] vidéo : {sortie_video}" if args.video_sortie else ""))

@@ -121,6 +121,8 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `src/lissage.py` | lissage temporel des positions (Savitzky-Golay, 1 s, appliqué par `track.py`) et choix du réglage (`--evaluer`) |
 | `src/mini_carte.py` | mini-carte vue de dessus à partir des positions en mètres du suivi (vidéo, ou image PNG pour les diapositives), avec la vidéo d'origine au-dessus en option |
 | `src/evaluer_suivi.py` | HOTA, DetA, AssA, MOTA, IDF1 du suivi avec TrackEval (`pip install git+https://github.com/JonathonLuiten/TrackEval.git`) ; résultats dans `results/evaluation_suivi.csv` |
+| `src/evaluer_terrain.py` | GS-HOTA sans attributs (positions en mètres + identités, tolérance gaussienne de 5 m), vérité terrain = pieds annotés projetés avec notre calibration ; résultats dans `results/evaluation_terrain.csv` |
+| `src/regler_suivi.py` | réglage du suivi sur la validation (un paramètre à la fois, puis combinaison ; `--essai` pour un seul réglage) ; résultats dans `results/reglage_suivi.csv` |
 | `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
@@ -256,6 +258,8 @@ Sorties dans `results/suivi/<source>_k<k>/` : `<match>.txt` (pistes MOT, image �
 Mini-carte : `python src/mini_carte.py --match 117093 --positions results/suivi/fichier_k1/117093_positions.csv --images 750 --avec-video --annotations` (30 s de vidéo ; `--png 300` pour une seule image).
 
 Évaluation (HOTA) : `python src/evaluer_suivi.py --pistes results/suivi/fichier_k1` (matchs de validation par défaut ; `--pistes results/suivi/gt_k1` sert de test et doit donner presque 100 %).
+
+Évaluation sur le terrain (GS-HOTA sans attributs) : `python src/evaluer_terrain.py --pistes results/suivi/fichier_k1` (`--brutes` pour les positions sans lissage, `--verif` doit donner 100 %).
 
 ### Affinage de YOLOv8n (23 nov. 2026)
 

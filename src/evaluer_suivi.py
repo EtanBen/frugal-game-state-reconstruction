@@ -70,24 +70,16 @@ def ecrire_mot(source, destination, est_gt, n_max=None):
     return int(d[:, 0].max()) + 1, len(np.unique(d[:, 1]))
 
 
-def main():
-    racine = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pistes", type=Path, required=True, help="dossier de sortie de track.py (<match>.txt)")
-    parser.add_argument("--st", type=Path, default=racine.parent / "data" / "SoccerTrackV2" / "mot",
-                        help="dossier mot/ de SoccerTrack v2 (annotations <match>.txt)")
-    parser.add_argument("--jeu", choices=list(JEUX) + ["tous"], default="validation")
-    parser.add_argument("--matchs", nargs="+", help="remplace --jeu par une liste de matchs")
-    parser.add_argument("--sortie", type=Path, default=racine / "results" / "evaluation_suivi.csv")
-    args = parser.parse_args()
+def evaluer(pistes, matchs, st):
+    """HOTA, CLEAR et Identity (TrackEval) des pistes de track.py sur les matchs donnés.
+    Renvoie une liste de dictionnaires, un par match, plus « ensemble » s'il y a plusieurs matchs."""
     trackeval = importer_trackeval()
-
-    matchs = [m for m in (args.matchs or matchs_du_jeu(args.jeu)) if (args.pistes / f"{m}.txt").exists()]
+    matchs = [m for m in matchs if (pistes / f"{m}.txt").exists()]
     if not matchs:
-        raise SystemExit(f"Aucun fichier de pistes <match>.txt dans {args.pistes}")
+        raise SystemExit(f"Aucun fichier de pistes <match>.txt dans {pistes}")
     configs = {}
     for m in matchs:  # réglages du suivi écrits par track.py, un fichier par match
-        chemin = args.pistes / f"{m}_config.json"
+        chemin = pistes / f"{m}_config.json"
         configs[m] = json.loads(chemin.read_text(encoding="utf-8")) if chemin.exists() else {}
 
     tmp = Path(tempfile.mkdtemp(prefix="evaluer_suivi_"))
@@ -96,11 +88,11 @@ def main():
         longueurs, nb_ids = {}, {}
         for m in matchs:
             n_max = configs[m].get("images_traitees")
-            n_gt, _ = ecrire_mot(args.st / f"{m}.txt", dossier_gt / m / "gt" / "gt.txt", est_gt=True, n_max=n_max)
+            n_gt, _ = ecrire_mot(st / f"{m}.txt", dossier_gt / m / "gt" / "gt.txt", est_gt=True, n_max=n_max)
             (dossier_gt / m / "seqinfo.ini").write_text(
                 f"[Sequence]\nname={m}\nseqLength={n_gt}\nframeRate=25\nimWidth=4096\nimHeight=1080\n",
                 encoding="utf-8")
-            _, nb_ids[m] = ecrire_mot(args.pistes / f"{m}.txt", dossier_trk / "nous" / "data" / f"{m}.txt",
+            _, nb_ids[m] = ecrire_mot(pistes / f"{m}.txt", dossier_trk / "nous" / "data" / f"{m}.txt",
                                       est_gt=False)
             longueurs[m] = n_gt
 
@@ -113,24 +105,22 @@ def main():
                                "TRACKERS_TO_EVAL": ["nous"], "TRACKER_SUB_FOLDER": "data",
                                "OUTPUT_FOLDER": str(tmp / "sortie"), "BENCHMARK": "SoccerTrack",
                                "SPLIT_TO_EVAL": "val", "SKIP_SPLIT_FOL": True, "SEQ_INFO": longueurs,
-                               "DO_PREPROC": False, "CLASSES_TO_EVAL": ["pedestrian"]})
+                               "DO_PREPROC": False, "CLASSES_TO_EVAL": ["pedestrian"], "PRINT_CONFIG": False})
         evaluateur = trackeval.Evaluator(eval_config)
         jeu_donnees = trackeval.datasets.MotChallenge2DBox(dataset_config)
-        mesures = [trackeval.metrics.HOTA(), trackeval.metrics.CLEAR(), trackeval.metrics.Identity()]
+        sans_config = {"PRINT_CONFIG": False}
+        mesures = [trackeval.metrics.HOTA(), trackeval.metrics.CLEAR(sans_config), trackeval.metrics.Identity(sans_config)]
         resultats, _ = evaluateur.evaluate([jeu_donnees], mesures)
         res = resultats["MotChallenge2DBox"]["nous"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    date, commit = datetime.now().isoformat(timespec="seconds"), commit_git(racine)
+    date, commit = datetime.now().isoformat(timespec="seconds"), commit_git(Path(__file__).resolve().parents[1])
     lignes = []
-    print(f"\nPistes : {args.pistes}")
-    print(f"{'match':16s} {'HOTA':>6s} {'DetA':>6s} {'AssA':>6s} {'LocA':>6s} {'MOTA':>6s} {'IDF1':>6s} "
-          f"{'IDSW':>5s} {'identifiants':>12s}")
     for nom in matchs + (["COMBINED_SEQ"] if len(matchs) > 1 else []):
         r = res[nom]["pedestrian"]
         h, c, i = r["HOTA"], r["CLEAR"], r["Identity"]
-        ligne = {"date": date, "pistes": str(args.pistes.name), "match": nom if nom != "COMBINED_SEQ" else "ensemble",
+        ligne = {"date": date, "pistes": str(pistes.name), "match": nom if nom != "COMBINED_SEQ" else "ensemble",
                  "HOTA": round(float(np.mean(h["HOTA"])), 4), "DetA": round(float(np.mean(h["DetA"])), 4),
                  "AssA": round(float(np.mean(h["AssA"])), 4), "LocA": round(float(np.mean(h["LocA"])), 4),
                  "MOTA": round(float(c["MOTA"]), 4), "IDF1": round(float(i["IDF1"]), 4), "IDSW": int(c["IDSW"]),
@@ -141,16 +131,43 @@ def main():
                       "expansion": cfg.get("expansion", ""), "detections": Path(cfg.get("detections") or "").parent.name,
                       "commit": cfg.get("commit", commit)})
         lignes.append(ligne)
+    return lignes
+
+
+def ajouter_csv(chemin, lignes):
+    """Ajoute des lignes à un CSV ; le réécrit si de nouvelles colonnes sont apparues."""
+    anciennes, colonnes = [], list(lignes[0])
+    if chemin.exists():
+        with chemin.open(newline="", encoding="utf-8") as f:
+            lecteur = csv.DictReader(f)
+            anciennes = list(lecteur)
+            colonnes = list(lecteur.fieldnames or []) + [c for c in colonnes if c not in (lecteur.fieldnames or [])]
+    with chemin.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=colonnes, restval="")
+        w.writeheader()
+        w.writerows(anciennes + lignes)
+
+
+def main():
+    racine = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pistes", type=Path, required=True, help="dossier de sortie de track.py (<match>.txt)")
+    parser.add_argument("--st", type=Path, default=racine.parent / "data" / "SoccerTrackV2" / "mot",
+                        help="dossier mot/ de SoccerTrack v2 (annotations <match>.txt)")
+    parser.add_argument("--jeu", choices=list(JEUX) + ["tous"], default="validation")
+    parser.add_argument("--matchs", nargs="+", help="remplace --jeu par une liste de matchs")
+    parser.add_argument("--sortie", type=Path, default=racine / "results" / "evaluation_suivi.csv")
+    args = parser.parse_args()
+
+    lignes = evaluer(args.pistes, args.matchs or matchs_du_jeu(args.jeu), args.st)
+    print(f"\nPistes : {args.pistes}")
+    print(f"{'match':16s} {'HOTA':>6s} {'DetA':>6s} {'AssA':>6s} {'LocA':>6s} {'MOTA':>6s} {'IDF1':>6s} "
+          f"{'IDSW':>5s} {'identifiants':>12s}")
+    for ligne in lignes:
         print(f"{ligne['match']:16s} {ligne['HOTA']:6.1%} {ligne['DetA']:6.1%} {ligne['AssA']:6.1%} "
               f"{ligne['LocA']:6.1%} {ligne['MOTA']:6.1%} {ligne['IDF1']:6.1%} {ligne['IDSW']:5d} "
               f"{ligne['identifiants']:12d}")
-
-    nouveau = not args.sortie.exists()
-    with args.sortie.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(lignes[0]))
-        if nouveau:
-            w.writeheader()
-        w.writerows(lignes)
+    ajouter_csv(args.sortie, lignes)
     print(f"Résultats ajoutés dans {args.sortie}")
 
 

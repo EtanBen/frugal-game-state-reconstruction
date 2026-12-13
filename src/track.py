@@ -7,6 +7,8 @@ Sources de boîtes :
             jonctions, filtre hors terrain), comme dans le pipeline final ;
   gt      : vérité terrain SoccerTrack v2 (détecteur parfait), avec option de bruit et de pertes.
 Le pas temporel --k ne détecte qu'une image sur k : entre deux, les pistes sont seulement prédites.
+Réglages par défaut choisis le 14 déc. sur la validation (src/regler_suivi.py) : boîte détectée en sortie,
+IoU étendu de 0,3 (HOTA 53,6 % -> 59,1 %, GS-HOTA 62,1 % -> 63,7 %).
 
 Sorties dans results/suivi/<source>_k<k>/ :
   <match>.txt            pistes au format MOT : image, id, x, y, w, h, -1, -1, -1, -1
@@ -45,15 +47,17 @@ class Piste:
         self.id, self.perdue, self.trace = ident, 0, []
         self.vue = 0           # numéro de la dernière image où la piste a été associée à une détection
         self.classe = classe   # 2*équipe + gardien (A=0, B=1), -1 si inconnue
+        self.detectee = np.asarray(boite, dtype=float)  # dernière boîte détectée associée à la piste
 
     def boite(self):
         return cxcyah_to_xyxy(self.mean)
 
 
 class ByteTrack:
-    def __init__(self, seuil_haut=0.5, seuil_bas=0.1, iou_min=0.2, max_perdue=50, expansion=0.0):
+    def __init__(self, seuil_haut=0.5, seuil_bas=0.1, iou_min=0.2, max_perdue=50, expansion=0.0, iou_min2=0.5):
         self.kf, self.pistes, self.suivant, self.expansion = KalmanBox(), [], 1, expansion
         self.seuil_haut, self.seuil_bas, self.iou_min, self.max_perdue = seuil_haut, seuil_bas, iou_min, max_perdue
+        self.iou_min2 = iou_min2  # 2e association (détections peu sûres) : plus exigeante
         self.image = -1        # numéro de l'image courante (une par appel à etape, détectée ou non)
 
     def _associer(self, pistes, boites, iou_min, classes):
@@ -89,11 +93,13 @@ class ByteTrack:
             # 1) détections sûres avec toutes les pistes
             paires, restantes, libres = self._associer(self.pistes, bh, self.iou_min, ch)
             # 2) détections peu sûres avec les pistes restées seules
-            paires2, perdues, _ = self._associer(restantes, bb, 0.5, cb)
+            paires2, perdues, _ = self._associer(restantes, bb, self.iou_min2, cb)
             for p, j in paires:
                 p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bh[j])); p.perdue = 0; p.vue = self.image
+                p.detectee = bh[j]
             for p, j in paires2:
                 p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bb[j])); p.perdue = 0; p.vue = self.image
+                p.detectee = bb[j]
             for p in perdues:
                 p.perdue += 1
             # 3) nouvelles pistes pour les détections sûres non associées
@@ -170,7 +176,18 @@ def main():
     parser.add_argument("--equipes", type=Path, help="gt : CSV numero;equipe;gardien")
     parser.add_argument("--memoire", type=float, default=5.0,
                         help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
-    parser.add_argument("--expansion", type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
+    parser.add_argument("--expansion", type=float, default=0.3,
+                        help="IoU étendu : agrandissement des boîtes (0,3 choisi le 14 déc. sur la validation)")
+    parser.add_argument("--seuil-haut", type=float, default=0.5, help="score au-dessus duquel une détection est sûre")
+    parser.add_argument("--seuil-bas", type=float, default=0.1, help="score minimal d'une détection peu sûre")
+    parser.add_argument("--iou-min", type=float, default=0.2, help="IoU (étendu) minimal, 1re association")
+    parser.add_argument("--iou-min2", type=float, default=0.5, help="IoU (étendu) minimal, 2e association")
+    parser.add_argument("--sortie-boite", choices=["kalman", "detectee"], default="detectee",
+                        help="boîte écrite pour une piste associée à l'image courante : celle du filtre de "
+                             "Kalman, ou la boîte détectée (une piste non revue garde toujours celle du Kalman) ; "
+                             "« detectee » choisi le 14 déc. sur la validation")
+    parser.add_argument("--duree-min", type=float, default=0.0,
+                        help="après coup : retire les pistes présentes moins de ce nombre de secondes (0 = aucune)")
     parser.add_argument("--lissage", type=float, default=1.0,
                         help="lissage des positions en mètres (Savitzky-Golay, fenêtre en secondes ; 0 = aucun)")
     parser.add_argument("--modele", type=Path, default=racine / "models" / "yolov8n_soccertrack.onnx")
@@ -215,7 +232,8 @@ def main():
     sortie_pos = dossier / f"{args.match}_positions.csv"
     sortie_video = dossier / f"{args.match}.mp4"
     ecrivain = None
-    suivi = ByteTrack(expansion=args.expansion, max_perdue=int(round(args.memoire * fps)))
+    suivi = ByteTrack(seuil_haut=args.seuil_haut, seuil_bas=args.seuil_bas, iou_min=args.iou_min,
+                      iou_min2=args.iou_min2, expansion=args.expansion, max_perdue=int(round(args.memoire * fps)))
     temps, lignes_mot, positions = [], [], []
 
     for n in range(total):
@@ -243,7 +261,8 @@ def main():
         temps.append((time.perf_counter() - t0) * 1000)
 
         if pistes:
-            b = np.array([p.boite() for p in pistes])
+            b = np.array([p.detectee if (args.sortie_boite == "detectee" and p.vue == suivi.image) else p.boite()
+                          for p in pistes])
             pos = projeter(calib, b)
             for p, (x1, y1, x2, y2), (xm, ym) in zip(pistes, b, pos):
                 lignes_mot.append(f"{n},{p.id},{x1:.2f},{y1:.2f},{x2 - x1:.2f},{y2 - y1:.2f},-1,-1,-1,-1")
@@ -271,8 +290,16 @@ def main():
     config.update({"images_traitees": n + 1, "identifiants": suivi.suivant - 1, "commit": commit_git(racine),
                    "format": "image,id,x,y,w,h,-1,-1,-1,-1 ; image à partir de 0"})
     (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
-    sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
     positions = np.array(positions, dtype=float).reshape(-1, 4)
+    if args.duree_min > 0:  # après coup : pistes trop courtes retirées (fausses détections isolées)
+        ids, nb = np.unique(positions[:, 1].astype(int), return_counts=True)
+        gardees = set(ids[nb >= args.duree_min * fps].tolist())
+        lignes_mot = [l for l in lignes_mot if int(l.split(",")[1]) in gardees]
+        positions = positions[np.isin(positions[:, 1].astype(int), list(gardees))]
+        config["pistes_gardees"] = len(gardees)
+        (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False),
+                                                         encoding="utf-8")
+    sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
     def ecrire_positions(chemin, tableau):
         lignes = ["image,id,x_m,y_m"] + [f"{int(a)},{int(b)},{c:.2f},{d:.2f}" for a, b, c, d in tableau]
         chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")

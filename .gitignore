@@ -11,3 +11,5 @@ models/*
 results/projection/
 # pistes et positions du suivi : régénérées en moins d'une minute par src/track.py
 results/suivi/
+# vecteurs d apparence : environ 150 Mo par match, recalculés par src/generer_apparences.py
+results/apparences/

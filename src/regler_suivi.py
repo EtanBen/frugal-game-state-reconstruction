@@ -21,6 +21,8 @@ Utilisation (console, depuis le dossier du dépôt) :
     python src/regler_suivi.py
     python src/regler_suivi.py --images 1500      (essai rapide sur le début des extraits)
     python src/regler_suivi.py --essai sortie-boite=detectee expansion=0.3      (un seul réglage)
+    python src/regler_suivi.py --apparences results/apparences/osnet_x1_0_msmt17 --grille-apparence
+        (étape 2 : réglage retenu + apparence, plusieurs poids w et mémoires ema)
 """
 
 import argparse
@@ -31,13 +33,16 @@ import time
 from pathlib import Path
 
 from detection import matchs_du_jeu
-from evaluer_suivi import evaluer
+from evaluer_suivi import ajouter_csv, evaluer
 from evaluer_terrain import evaluer_terrain
 
 # Base = réglage d'origine d'Etan (25 nov.), pour que les essais restent comparables à results/reglage_suivi.csv.
 # Valeurs retenues le 14 déc. (désormais par défaut dans track.py) : sortie-boite=detectee, expansion=0.3.
 BASE = {"sortie-boite": "kalman", "seuil-haut": 0.5, "iou-min": 0.2, "iou-min2": 0.5,
-        "expansion": 0.6, "memoire": 5.0, "duree-min": 0.0}
+        "expansion": 0.6, "memoire": 5.0, "duree-min": 0.0, "poids-apparence": 0.0, "ema": 0.9}
+RETENU = {"sortie-boite": "detectee", "expansion": 0.3}  # étape 1 (14 déc.)
+GRILLE_APPARENCE = [{"poids-apparence": w} for w in (0.25, 0.5, 0.75, 0.85, 0.95, 1.0)] + \
+                   [{"poids-apparence": 0.5, "ema": e} for e in (0.8, 0.95)]
 VARIANTES = {
     "sortie-boite": ["detectee"],          # boîte détectée au lieu de celle du Kalman
     "seuil-haut": [0.3, 0.4, 0.6, 0.7],    # détection « sûre » (1re association, création de pistes)
@@ -49,17 +54,18 @@ VARIANTES = {
 }
 
 
-def nom_reglage(reglage):
+def nom_reglage(reglage, apparences=None):
     diff = [f"{k}={v}" for k, v in reglage.items() if v != BASE[k]]
-    return "base" if not diff else "+".join(diff)
+    nom = "base" if not diff else "+".join(diff)
+    return f"[{apparences.name}] {nom}" if apparences and reglage["poids-apparence"] > 0 else nom
 
 
 def mesurer(reglage, racine, args, deja):
-    nom = nom_reglage(reglage)
+    nom = nom_reglage(reglage, args.apparences)
     if nom in deja:
         print(f"  {nom:45s} déjà mesuré : HOTA {float(deja[nom]['HOTA']):.1%}")
         return deja[nom]
-    dossier = racine / "results" / "suivi" / "reglage" / nom.replace("=", "_")
+    dossier = racine / "results" / "suivi" / "reglage" / nom.replace("=", "_").replace("[", "").replace("] ", "_")
     t0 = time.time()
     for m in args.matchs:
         commande = [sys.executable, str(racine / "src" / "track.py"), "--match", m, "--source", "fichier",
@@ -67,6 +73,8 @@ def mesurer(reglage, racine, args, deja):
                     "--outdir", str(dossier), "--images", str(args.images)]
         for k, v in reglage.items():
             commande += [f"--{k}", str(v)]
+        if args.apparences and reglage["poids-apparence"] > 0:
+            commande += ["--apparences", str(args.apparences)]
         subprocess.run(commande, check=True, stdout=subprocess.DEVNULL, cwd=racine)
     pistes = dossier / "fichier_k1"
     boites = [l for l in evaluer(pistes, args.matchs, args.st) if l["match"] in ("ensemble", args.matchs[0])][-1]
@@ -78,12 +86,7 @@ def mesurer(reglage, racine, args, deja):
              "commit": boites["commit"], "date": boites["date"]}
     print(f"  {nom:45s} HOTA {ligne['HOTA']:.1%}  AssA {ligne['AssA']:.1%}  GS-HOTA {ligne['GS_HOTA']:.1%}  "
           f"identifiants {ligne['identifiants']}  ({time.time() - t0:.0f} s)")
-    nouveau = not args.sortie.exists()
-    with args.sortie.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(ligne))
-        if nouveau:
-            w.writeheader()
-        w.writerow(ligne)
+    ajouter_csv(args.sortie, [ligne])  # réécrit le fichier si de nouvelles colonnes apparaissent
     deja[nom] = ligne
     return ligne
 
@@ -97,6 +100,9 @@ def main():
     parser.add_argument("--sortie", type=Path, default=None)
     parser.add_argument("--essai", nargs="+", metavar="PARAM=VALEUR",
                         help="mesure seulement ce réglage (les autres paramètres à leur valeur de base)")
+    parser.add_argument("--apparences", type=Path, help="dossier de src/generer_apparences.py")
+    parser.add_argument("--grille-apparence", action="store_true",
+                        help="réglage retenu à l'étape 1 + apparence, pour plusieurs poids et mémoires")
     parser.add_argument("--gain-min", type=float, default=0.005,
                         help="gain de HOTA minimal (0,005 = 0,5 point) pour garder un réglage en passe 2")
     args = parser.parse_args()
@@ -109,6 +115,15 @@ def main():
     if args.sortie.exists():
         with args.sortie.open(newline="", encoding="utf-8") as f:
             deja = {l["reglage"]: l for l in csv.DictReader(f)}
+
+    if args.grille_apparence:
+        if not args.apparences:
+            raise SystemExit("--grille-apparence demande --apparences")
+        print("Étape 2 : réglage retenu + apparence")
+        mesurer({**BASE, **RETENU}, racine, args, deja)
+        for variante in GRILLE_APPARENCE:
+            mesurer({**BASE, **RETENU, **variante}, racine, args, deja)
+        return
 
     if args.essai:
         reglage = dict(BASE)

@@ -13,3 +13,5 @@ results/projection/
 results/suivi/
 # vecteurs d apparence : environ 150 Mo par match, recalculés par src/generer_apparences.py
 results/apparences/
+# sorties de src/pipeline.py : regenerees en quelques minutes
+results/pipeline/

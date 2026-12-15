@@ -288,7 +288,11 @@ def main():
         else:
             from detection import lire_detections
             dets, apps = lire_detections(args.detections, args.conf), {}
-        total = int(np.loadtxt(args.st / f"{args.match}.txt", delimiter=",", usecols=0).max()) + 1
+        annotations = args.st / f"{args.match}.txt"
+        if annotations.exists():
+            total = int(np.loadtxt(annotations, delimiter=",", usecols=0).max()) + 1
+        else:  # match sans annotations : jusqu'à la dernière image du fichier de détections
+            total = max(dets) + 1
     else:
         from detection import DetecteurTerrain
         detecteur = DetecteurTerrain(args.modele, calib)

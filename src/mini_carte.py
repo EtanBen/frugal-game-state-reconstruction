@@ -7,7 +7,9 @@ d'origine au-dessus de la carte (--avec-video), pour montrer le pipeline complet
 
     image de la caméra  ──>  détection + suivi  ──>  positions (m)  ──>  mini-carte
 
-Couleurs : une couleur par numéro de piste (les équipes ne sont pas encore reconnues).
+Couleurs : avec un fichier <match>_equipes.csv à côté des positions (src/equipes.py, lu automatiquement),
+chaque joueur prend la couleur réelle du maillot de son équipe, les gardiens la couleur de leur maillot ;
+sinon, une couleur par numéro de piste.
 Traces : les 2 dernières secondes de chaque joueur.
 --annotations marque d'une croix rouge chaque joueur annoté sans piste à moins de 1,5 m
 (joueur raté par le pipeline) et ajoute une légende. La balle n'est ni détectée ni annotée.
@@ -68,6 +70,41 @@ def couleur(ident):
     return tuple(int(c) for c in rng.integers(80, 256, 3))
 
 
+def lab_vers_bgr(lab):
+    """Couleur Lab d'OpenCV (8 bits) -> BGR."""
+    return tuple(int(v) for v in cv2.cvtColor(np.uint8([[lab]]), cv2.COLOR_LAB2BGR)[0, 0])
+
+
+def lire_equipes(chemin):
+    """<match>_equipes.csv -> ({id: couleur BGR}, {libellé: couleur BGR} pour la légende).
+    Équipes : couleur médiane des maillots de leurs pistes ; gardiens : leur propre couleur."""
+    lignes = [l.split(",") for l in chemin.read_text(encoding="utf-8").splitlines()]
+    tete, lignes = lignes[0], lignes[1:]
+    i = {c: k for k, c in enumerate(tete)}
+    lab = lambda l: [float(l[i["L"]]), float(l[i["a"]]), float(l[i["b"]])]
+    equipes = {}
+    for l in lignes:
+        if l[i["equipe"]] and l[i["L"]]:
+            equipes.setdefault(l[i["equipe"]], []).append(lab(l))
+    teinte = {e: lab_vers_bgr(np.median(v, axis=0)) for e, v in equipes.items()}
+    couleurs, legende = {}, {f"equipe {e}": c for e, c in sorted(teinte.items())}
+    for l in lignes:
+        ident = int(l[i["id"]])
+        if l[i["role"]] == "gardien" and l[i["L"]]:
+            couleurs[ident] = lab_vers_bgr(lab(l))
+        elif l[i["equipe"]] in teinte:
+            couleurs[ident] = teinte[l[i["equipe"]]]
+        else:
+            couleurs[ident] = (160, 160, 160)  # équipe inconnue (piste trop courte)
+    return couleurs, legende
+
+
+def contraste(c):
+    """Texte et contour lisibles sur un point de couleur c (BGR)."""
+    clair = 0.114 * c[0] + 0.587 * c[1] + 0.299 * c[2] > 110
+    return ((20, 20, 20), (20, 20, 20)) if clair else ((240, 240, 240), (240, 240, 240))
+
+
 def main():
     racine = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -83,7 +120,12 @@ def main():
     parser.add_argument("--echelle", type=float, default=10.0, help="pixels par mètre sur la carte")
     parser.add_argument("--taille-points", type=int, default=14, help="rayon des points des joueurs (pixels)")
     parser.add_argument("--sortie", type=Path, default=None)
+    parser.add_argument("--equipes", type=Path, default=None,
+                        help="<match>_equipes.csv (défaut : à côté des positions, s'il existe)")
     args = parser.parse_args()
+    chemin_eq = args.equipes or args.positions.with_name(f"{args.match}_equipes.csv")
+    couleurs_eq, legende_eq = lire_equipes(chemin_eq) if chemin_eq.exists() else ({}, {})
+    teinte = lambda ident: couleurs_eq.get(int(ident), couleur(ident)) if couleurs_eq else couleur(ident)
 
     pos = np.loadtxt(args.positions, delimiter=",", skiprows=1, ndmin=2)
     fond, p = dessiner_terrain(args.echelle, marge=30)
@@ -118,17 +160,18 @@ def main():
         for ident, t in list(traces.items()):
             t[:] = [q for q in t if n - q[0] <= 50]
             if len(t) > 1:
-                cv2.polylines(carte, [np.int32([p(x, y) for _, x, y in t])], False, couleur(ident), 3)
+                cv2.polylines(carte, [np.int32([p(x, y) for _, x, y in t])], False, teinte(ident), 3)
         for _, ident, x, y in ici:
             if np.isnan(x):
                 continue
-            c, r = couleur(ident), args.taille_points
+            c, r = teinte(ident), args.taille_points
+            ecrit, bord = contraste(c)
             cv2.circle(carte, p(x, y), r, c, -1)
-            cv2.circle(carte, p(x, y), r, (20, 20, 20), 2)
+            cv2.circle(carte, p(x, y), r, bord, 2)
             texte = str(int(ident))
             (tw, th), _ = cv2.getTextSize(texte, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
             cv2.putText(carte, texte, (p(x, y)[0] - tw // 2, p(x, y)[1] + th // 2), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5, (20, 20, 20), 1, cv2.LINE_AA)  # numéro écrit dans le point
+                        0.5, ecrit, 1, cv2.LINE_AA)  # numéro écrit dans le point
         for g in rates:  # croix rouge, dessinée après les joueurs pour rester visible
             croix(carte, p(*g), args.taille_points)
         nb = len(rates)
@@ -144,6 +187,16 @@ def main():
             croix(bande, (330, 17), 9)
             cv2.putText(bande, "joueur rate (annote, mais pas suivi)", (348, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                         (255, 255, 255), 1, cv2.LINE_AA)
+            carte = np.vstack([carte, bande])
+        if legende_eq:  # couleurs des équipes et des gardiens
+            bande = np.full((34, carte.shape[1], 3), (25, 25, 25), np.uint8)
+            x0 = 20
+            for libelle, c in legende_eq.items():
+                cv2.circle(bande, (x0, 17), 9, c, -1)
+                cv2.circle(bande, (x0, 17), 9, (230, 230, 230), 1)
+                cv2.putText(bande, libelle, (x0 + 16, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1,
+                            cv2.LINE_AA)
+                x0 += 40 + 9 * len(libelle)
             carte = np.vstack([carte, bande])
         vue = carte
         if capture is not None:

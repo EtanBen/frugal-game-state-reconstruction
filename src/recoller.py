@@ -151,8 +151,11 @@ def main():
     parser.add_argument("--marge", type=float, default=REGLAGE["marge"], help="marge de distance (m)")
     parser.add_argument("--grille", action="store_true", help="un paramètre à la fois autour du réglage par défaut")
     parser.add_argument("--resultats", type=Path, default=racine / "results" / "recollage.csv")
+    parser.add_argument("--matchs", nargs="+", help="matchs à traiter (défaut : la validation)")
+    parser.add_argument("--sans-evaluation", action="store_true", help="recolle seulement (match sans annotations)")
     args = parser.parse_args()
-    matchs = [m for m in matchs_du_jeu("validation") if (args.pistes / f"{m}_apparences.npy").exists()]
+    matchs = [m for m in (args.matchs or matchs_du_jeu("validation"))
+              if (args.pistes / f"{m}_apparences.npy").exists()]
     if not matchs:
         raise SystemExit(f"Aucun <match>_apparences.npy dans {args.pistes} (relancer track.py avec --apparences)")
 
@@ -165,6 +168,9 @@ def main():
         if args.grille:
             sortie = racine / "results" / "suivi" / "recollage" / nom
         liaisons = sum(recoller_match(args.pistes, sortie, m, reglage)[0] for m in matchs)
+        if args.sans_evaluation:
+            print(f"{nom} : {liaisons} liaisons -> {sortie}")
+            continue
         boites = evaluer(sortie, matchs, args.st)[-1]
         terrain = evaluer_terrain(sortie, matchs, args.st, racine / "calibrations")[-1]
         ligne = {"pistes": args.pistes.name, **reglage, "liaisons": liaisons, "HOTA": boites["HOTA"],

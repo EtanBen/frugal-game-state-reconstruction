@@ -144,9 +144,11 @@ def main():
     parser.add_argument("--duree-equipe", type=int, default=10,
                         help="secondes de couleur mesurée pour qu'une piste serve à trouver les couleurs d'équipe")
     parser.add_argument("--resultats", type=Path, default=racine / "results" / "equipes.csv")
+    parser.add_argument("--matchs", nargs="+", help="matchs à traiter (défaut : la validation)")
+    parser.add_argument("--sans-evaluation", action="store_true", help="classe seulement (match sans annotations)")
     args = parser.parse_args()
 
-    matchs = [m for m in matchs_du_jeu("validation") if (args.pistes / f"{m}.txt").exists()]
+    matchs = [m for m in (args.matchs or matchs_du_jeu("validation")) if (args.pistes / f"{m}.txt").exists()]
     args.sortie.mkdir(parents=True, exist_ok=True)
     for m in matchs:
         t = np.loadtxt(args.pistes / f"{m}.txt", delimiter=",", ndmin=2)
@@ -178,6 +180,8 @@ def main():
         print(f"{m} : couleurs d'équipe (Lab) {centres.round(0).tolist()} ; pistes par rôle {roles} ; "
               f"retirées {sorted(retirees)}")
 
+    if args.sans_evaluation:
+        return
     boites = evaluer(args.sortie, matchs, args.st)[-1]
     terrain = evaluer_terrain(args.sortie, matchs, args.st, racine / "calibrations")[-1]
     ligne = {"pistes": args.pistes.name, "bord": args.bord, "ecart_couleur": args.ecart_couleur,

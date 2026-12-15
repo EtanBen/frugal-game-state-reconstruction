@@ -126,6 +126,9 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
+| `src/pipeline.py` | **pipeline de référence complète en une commande** : détection, apparence, suivi, recollage, équipes ; positions finales par équipe |
+| `src/recoller.py` | recollage des pistes après coup (temps, distance atteignable sur le terrain, apparence) |
+| `src/equipes.py` | équipes (couleur des maillots), gardiens, arbitre et personnes au bord du terrain (retirés) |
 | `src/generer_apparences.py` | apparence de chaque détection (OSNet, via boxmot), calculée une fois et stockée dans `results/apparences/<réseau>/` (non versionné) |
 | `scripts/preparer_kaggle_reid.py` | zip pour Kaggle (annotations et extraits des matchs d'entraînement et de validation, détections, poids OSNet, code) |
 | `notebooks/reid_osnet_kaggle.ipynb` | réentraînement d'OSNet sur nos 6 matchs d'entraînement (GPU Kaggle) et apparences de la validation |
@@ -263,6 +266,17 @@ Mini-carte : `python src/mini_carte.py --match 117093 --positions results/suivi/
 Évaluation (HOTA) : `python src/evaluer_suivi.py --pistes results/suivi/fichier_k1` (matchs de validation par défaut ; `--pistes results/suivi/gt_k1` sert de test et doit donner presque 100 %).
 
 Évaluation sur le terrain (GS-HOTA sans attributs) : `python src/evaluer_terrain.py --pistes results/suivi/fichier_k1` (`--brutes` pour les positions sans lissage, `--verif` doit donner 100 %).
+
+### Pipeline complète (15 déc. 2026)
+
+    python src/pipeline.py --match 117093 --mini-carte --evaluer
+
+Réutilise les détections (`results/detections/`) et les apparences (`results/apparences/`) si elles existent, sinon les calcule (Docker pour la détection, `..\venv-reid` pour l'apparence). Sorties dans `results/pipeline/<match>/`, dont `<match>_positions_finales.csv` : `image, id, x_m, y_m, role, equipe` (rôle joueur ou gardien, équipe A ou B). `--mini-carte` : vidéo de 30 s, image de la caméra et mini-carte aux couleurs des maillots. `--evaluer` : HOTA et GS-HOTA (match annoté).
+
+| Validation (117093 + 132877) | HOTA | GS-HOTA | DetA | AssA | Identifiants (44 joueurs) |
+|---|---|---|---|---|---|
+| ByteTrack d'origine (25 nov.) | 53,6 % | 62,1 % | 77,7 % | 37,0 % | 251 |
+| Pipeline complète (15 déc.) | **81,8 %** | **88,6 %** | 88,2 % | 75,9 % | 75 |
 
 ### Suivi amélioré (13-15 déc. 2026)
 

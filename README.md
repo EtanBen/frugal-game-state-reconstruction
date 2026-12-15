@@ -126,6 +126,9 @@ Les données lourdes ne sont pas versionnées. Les scripts les cherchent dans un
 | `scripts/analyser_erreurs.py` | catégories des erreurs du détecteur (arbitre, doublons aux jonctions, joueurs serrés) et planches d'exemples |
 | `scripts/preparer_dataset_yolo.py` | tuiles 640 et étiquettes YOLO des matchs d'entraînement et de validation, pour l'affinage |
 | `notebooks/affinage_yolov8n_kaggle.ipynb` | affinage de YOLOv8n sur GPU Kaggle et export ONNX |
+| `src/generer_apparences.py` | apparence de chaque détection (OSNet, via boxmot), calculée une fois et stockée dans `results/apparences/<réseau>/` (non versionné) |
+| `scripts/preparer_kaggle_reid.py` | zip pour Kaggle (annotations et extraits des matchs d'entraînement et de validation, détections, poids OSNet, code) |
+| `notebooks/reid_osnet_kaggle.ipynb` | réentraînement d'OSNet sur nos 6 matchs d'entraînement (GPU Kaggle) et apparences de la validation |
 | `src/track.py`, `src/kalman.py` | suivi ByteTrack simplifié (filtre de Kalman, association hongroise) : lit un fichier de détections, détecte en direct ou part des annotations ; écrit les pistes (MOT), les positions en mètres et, en option, la vidéo annotée |
 | `calibrations/` | calibration de chaque match (JSON) |
 | `results/` | CSV de mesures et images (détection, calibration) |
@@ -260,6 +263,29 @@ Mini-carte : `python src/mini_carte.py --match 117093 --positions results/suivi/
 Évaluation (HOTA) : `python src/evaluer_suivi.py --pistes results/suivi/fichier_k1` (matchs de validation par défaut ; `--pistes results/suivi/gt_k1` sert de test et doit donner presque 100 %).
 
 Évaluation sur le terrain (GS-HOTA sans attributs) : `python src/evaluer_terrain.py --pistes results/suivi/fichier_k1` (`--brutes` pour les positions sans lissage, `--verif` doit donner 100 %).
+
+### Suivi amélioré (13-15 déc. 2026)
+
+Mesures : HOTA sur les boîtes (comme le SoccerTrack Challenge 2025) et GS-HOTA sur le terrain (tolérance de 5 m, vérité terrain = pieds annotés projetés avec notre calibration). Réglages choisis sur la validation avec `src/regler_suivi.py`.
+
+| Validation (117093 + 132877) | HOTA | GS-HOTA | AssA | Identifiants (44 joueurs) |
+|---|---|---|---|---|
+| ByteTrack d'origine (25 nov.) | 53,6 % | 62,1 % | 37,0 % | 251 |
+| + boîte détectée en sortie, IoU étendu 0,3 | 59,1 % | 63,7 % | 41,8 % | 277 |
+| + apparence, OSNet pré-entraîné (MSMT17) | 67,0 % | 72,3 % | 53,6 % | 262 |
+| **+ apparence, OSNet réentraîné sur nos matchs** | **76,2 %** | **82,3 %** | **69,0 %** | 216 |
+
+Avec l'apparence, la position ne sert plus que de porte (IoU étendu minimal) et l'apparence choisit parmi les joueurs proches (poids 1,0, mémoire de l'apparence 0,95, IoU étendu 1,0 : valeurs par défaut de `track.py` avec `--apparences`). Score de validation un peu flatteur (tout est choisi dessus) ; le test (128057, 132831) reste verrouillé.
+
+Chaîne avec l'apparence :
+
+1. Environnement séparé pour OSNet : `python -m venv ..\venv-reid` puis `..\venv-reid\Scripts\python -m pip install boxmot` (version 26.0.0).
+2. Apparences : sur le PC, `..\venv-reid\Scripts\python src/generer_apparences.py --poids ..\modeles_reid\osnet_x1_0_soccertrack.pt` (environ 1 h 45 par match sur processeur), ou sur Kaggle avec `notebooks/reid_osnet_kaggle.ipynb` (environ 6 min par match sur GPU).
+3. Suivi : `python src/track.py --match 117093 --source fichier --detections results/detections/yolov8n_soccertrack/117093.txt --apparences results/apparences/osnet_x1_0_soccertrack`
+
+Poids réentraînés `osnet_x1_0_soccertrack.pt` (9 Mo) et apparences (environ 140 Mo par match) : non versionnés, disponibles dans les sorties du notebook Kaggle.
+
+**Coût** : l'apparence (OSNet x1.0, environ 24 joueurs par image) coûte environ 1 s par image sur le processeur du PC, soit le double de la détection.
 
 ### Affinage de YOLOv8n (23 nov. 2026)
 

@@ -7,6 +7,11 @@ Sources de boîtes :
             jonctions, filtre hors terrain), comme dans le pipeline final ;
   gt      : vérité terrain SoccerTrack v2 (détecteur parfait), avec option de bruit et de pertes.
 Le pas temporel --k ne détecte qu'une image sur k : entre deux, les pistes sont seulement prédites.
+Réglages par défaut choisis le 14 déc. sur la validation (src/regler_suivi.py) : boîte détectée en sortie,
+IoU étendu de 0,3 (HOTA 53,6 % -> 59,1 %, GS-HOTA 62,1 % -> 63,7 %).
+Avec --apparences (src/generer_apparences.py, OSNet réentraîné sur nos matchs d'entraînement,
+notebooks/reid_osnet_kaggle.ipynb) : poids de l'apparence 1,0, mémoire de l'apparence 0,95, IoU étendu 1,0
+(validation, 15 déc. : HOTA 59,1 % -> 76,2 %, GS-HOTA 63,7 % -> 82,3 %).
 
 Sorties dans results/suivi/<source>_k<k>/ :
   <match>.txt            pistes au format MOT : image, id, x, y, w, h, -1, -1, -1, -1
@@ -40,24 +45,41 @@ from projection import iou, projeter  # pas de test_panorama ici : onnxruntime s
 
 
 class Piste:
-    def __init__(self, kf, boite, ident, classe=-1):
+    def __init__(self, kf, boite, ident, classe=-1, apparence=None):
         self.mean, self.cov = kf.initiate(xyxy_to_cxcyah(boite))
         self.id, self.perdue, self.trace = ident, 0, []
         self.vue = 0           # numéro de la dernière image où la piste a été associée à une détection
         self.classe = classe   # 2*équipe + gardien (A=0, B=1), -1 si inconnue
+        self.detectee = np.asarray(boite, dtype=float)  # dernière boîte détectée associée à la piste
+        self.apparence = None if apparence is None else apparence / np.linalg.norm(apparence)
+
+    def maj_apparence(self, vecteur, ema):
+        """Apparence moyenne de la piste (moyenne glissante exponentielle, renormalisée)."""
+        if vecteur is None:
+            return
+        v = vecteur / np.linalg.norm(vecteur)
+        self.apparence = v if self.apparence is None else ema * self.apparence + (1 - ema) * v
+        self.apparence /= np.linalg.norm(self.apparence)
 
     def boite(self):
         return cxcyah_to_xyxy(self.mean)
 
 
 class ByteTrack:
-    def __init__(self, seuil_haut=0.5, seuil_bas=0.1, iou_min=0.2, max_perdue=50, expansion=0.0):
+    def __init__(self, seuil_haut=0.5, seuil_bas=0.1, iou_min=0.2, max_perdue=50, expansion=0.0, iou_min2=0.5,
+                 poids_apparence=0.0, ema=0.9):
         self.kf, self.pistes, self.suivant, self.expansion = KalmanBox(), [], 1, expansion
         self.seuil_haut, self.seuil_bas, self.iou_min, self.max_perdue = seuil_haut, seuil_bas, iou_min, max_perdue
+        self.iou_min2 = iou_min2  # 2e association (détections peu sûres) : plus exigeante
+        self.poids_apparence, self.ema = poids_apparence, ema
         self.image = -1        # numéro de l'image courante (une par appel à etape, détectée ou non)
 
-    def _associer(self, pistes, boites, iou_min, classes):
-        """Algorithme hongrois sur 1 - IoU. Renvoie paires, pistes libres, détections libres.
+    def _associer(self, pistes, boites, iou_min, classes, apparences=None):
+        """Algorithme hongrois. Renvoie paires, pistes libres, détections libres.
+        Score d'une paire (piste, détection) : IoU étendu, ou, avec les apparences (étape 2, à la manière de
+        Deep-EIoU) : (1 - w) x IoU étendu + w x similarité d'apparence (cosinus, ramené entre 0 et 1).
+        Une paire n'est possible que si son IoU étendu atteint iou_min (on n'associe pas deux joueurs
+        éloignés, même s'ils se ressemblent : les coéquipiers portent le même maillot).
         Une piste et une détection d'équipes connues et différentes ne peuvent pas être associées."""
         if not pistes or len(boites) == 0:
             return [], pistes, list(range(len(boites)))
@@ -66,14 +88,22 @@ class ByteTrack:
         eq_p = np.array([p.classe // 2 for p in pistes])[:, None]
         eq_d = (classes // 2)[None, :]
         m[(eq_p >= 0) & (eq_d >= 0) & (eq_p != eq_d)] = 0
-        lignes, cols = linear_sum_assignment(-m)
+        score = m
+        w = self.poids_apparence
+        if w > 0 and apparences is not None:
+            sim = np.clip(np.array([p.apparence if p.apparence is not None else np.zeros(apparences.shape[1])
+                                    for p in pistes]) @ apparences.T, 0, 1)
+            sans = np.array([p.apparence is None for p in pistes])
+            sim[sans] = m[sans]  # piste sans apparence connue : IoU seul
+            score = np.where(m >= iou_min, (1 - w) * m + w * sim, 0)
+        lignes, cols = linear_sum_assignment(-score)
         paires = [(pistes[i], j) for i, j in zip(lignes, cols) if m[i, j] >= iou_min]
         prises_p = {id(p) for p, _ in paires}
         prises_d = {j for _, j in paires}
         return (paires, [p for p in pistes if id(p) not in prises_p],
                 [j for j in range(len(boites)) if j not in prises_d])
 
-    def etape(self, boites=None, scores=None, classes=None):
+    def etape(self, boites=None, scores=None, classes=None, apparences=None):
         """Une image : prédiction, puis association si des détections sont fournies (sinon image sautée).
         max_perdue compte des IMAGES (pas des détections) : une piste non revue depuis plus de max_perdue
         images est oubliée, quel que soit k. Renvoie les pistes associées lors de la dernière détection."""
@@ -86,19 +116,24 @@ class ByteTrack:
             if classes is None:
                 classes = np.full(len(boites), -1)
             bh, bb, ch, cb = boites[hautes], boites[basses], classes[hautes], classes[basses]
-            # 1) détections sûres avec toutes les pistes
-            paires, restantes, libres = self._associer(self.pistes, bh, self.iou_min, ch)
+            ah = apparences[hautes] if apparences is not None else None
+            # 1) détections sûres avec toutes les pistes (apparence utilisée si disponible)
+            paires, restantes, libres = self._associer(self.pistes, bh, self.iou_min, ch, ah)
             # 2) détections peu sûres avec les pistes restées seules
-            paires2, perdues, _ = self._associer(restantes, bb, 0.5, cb)
+            paires2, perdues, _ = self._associer(restantes, bb, self.iou_min2, cb)
             for p, j in paires:
                 p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bh[j])); p.perdue = 0; p.vue = self.image
+                p.detectee = bh[j]
+                if ah is not None:  # apparence mise à jour seulement avec les détections sûres
+                    p.maj_apparence(ah[j], self.ema)
             for p, j in paires2:
                 p.mean, p.cov = self.kf.update(p.mean, p.cov, xyxy_to_cxcyah(bb[j])); p.perdue = 0; p.vue = self.image
+                p.detectee = bb[j]
             for p in perdues:
                 p.perdue += 1
             # 3) nouvelles pistes pour les détections sûres non associées
             for j in libres:
-                nouvelle = Piste(self.kf, bh[j], self.suivant, ch[j])
+                nouvelle = Piste(self.kf, bh[j], self.suivant, ch[j], None if ah is None else ah[j])
                 nouvelle.vue = self.image
                 self.pistes.append(nouvelle); self.suivant += 1
         self.pistes = [p for p in self.pistes if self.image - p.vue <= self.max_perdue]
@@ -170,7 +205,27 @@ def main():
     parser.add_argument("--equipes", type=Path, help="gt : CSV numero;equipe;gardien")
     parser.add_argument("--memoire", type=float, default=5.0,
                         help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
-    parser.add_argument("--expansion", type=float, default=0.6, help="IoU étendu : agrandissement des boîtes")
+    parser.add_argument("--expansion", type=float, default=None,
+                        help="IoU étendu : agrandissement des boîtes (défaut, choisi sur la validation : 0,3 sans "
+                             "apparence (14 déc.), 1,0 avec --apparences (15 déc.))")
+    parser.add_argument("--seuil-haut", type=float, default=0.5, help="score au-dessus duquel une détection est sûre")
+    parser.add_argument("--seuil-bas", type=float, default=0.1, help="score minimal d'une détection peu sûre")
+    parser.add_argument("--iou-min", type=float, default=0.2, help="IoU (étendu) minimal, 1re association")
+    parser.add_argument("--iou-min2", type=float, default=0.5, help="IoU (étendu) minimal, 2e association")
+    parser.add_argument("--sortie-boite", choices=["kalman", "detectee"], default="detectee",
+                        help="boîte écrite pour une piste associée à l'image courante : celle du filtre de "
+                             "Kalman, ou la boîte détectée (une piste non revue garde toujours celle du Kalman) ; "
+                             "« detectee » choisi le 14 déc. sur la validation")
+    parser.add_argument("--apparences", type=Path,
+                        help="dossier de src/generer_apparences.py (<match>.npy), avec --source fichier")
+    parser.add_argument("--poids-apparence", type=float, default=1.0,
+                        help="poids w de l'apparence dans le score d'association (utilisé avec --apparences ; "
+                             "1,0 choisi le 15 déc. sur la validation avec OSNet réentraîné : la position ne sert "
+                             "plus que de porte, l'apparence choisit parmi les joueurs proches)")
+    parser.add_argument("--ema", type=float, default=0.95,
+                        help="mémoire de l'apparence moyenne d'une piste (moyenne glissante exponentielle)")
+    parser.add_argument("--duree-min", type=float, default=0.0,
+                        help="après coup : retire les pistes présentes moins de ce nombre de secondes (0 = aucune)")
     parser.add_argument("--lissage", type=float, default=1.0,
                         help="lissage des positions en mètres (Savitzky-Golay, fenêtre en secondes ; 0 = aucun)")
     parser.add_argument("--modele", type=Path, default=racine / "models" / "yolov8n_soccertrack.onnx")
@@ -178,6 +233,8 @@ def main():
     parser.add_argument("--largeur", type=int, default=2048, help="largeur de la vidéo de sortie")
     parser.add_argument("--outdir", type=Path, default=racine / "results" / "suivi")
     args = parser.parse_args()
+    if args.expansion is None:
+        args.expansion = 1.0 if args.apparences else 0.3
 
     calib = charger_calibration(args.calibrations, args.match)
     rng = np.random.default_rng(0)
@@ -190,8 +247,21 @@ def main():
     elif args.source == "fichier":
         if args.detections is None:
             raise SystemExit("--detections est obligatoire avec --source fichier")
-        from detection import lire_detections
-        dets = lire_detections(args.detections, args.conf)
+        if args.apparences:  # lignes du fichier de détections et vecteurs d'apparence dans le même ordre
+            brut = np.loadtxt(args.detections, delimiter=",", ndmin=2)
+            vect = np.load(args.apparences / f"{args.match}.npy").astype(np.float32)
+            if len(vect) != len(brut):
+                raise SystemExit(f"{args.apparences / (args.match + '.npy')} ne correspond pas à {args.detections}")
+            garde = brut[:, 6] >= args.conf
+            brut, vect = brut[garde], vect[garde]
+            bx = np.column_stack([brut[:, 2], brut[:, 3], brut[:, 2] + brut[:, 4], brut[:, 3] + brut[:, 5]])
+            dets, apps = {}, {}
+            for n in np.unique(brut[:, 0]).astype(int):
+                i = brut[:, 0] == n
+                dets[n], apps[n] = (bx[i], brut[i, 6]), vect[i]
+        else:
+            from detection import lire_detections
+            dets, apps = lire_detections(args.detections, args.conf), {}
         total = int(np.loadtxt(args.st / f"{args.match}.txt", delimiter=",", usecols=0).max()) + 1
     else:
         from detection import DetecteurTerrain
@@ -215,7 +285,9 @@ def main():
     sortie_pos = dossier / f"{args.match}_positions.csv"
     sortie_video = dossier / f"{args.match}.mp4"
     ecrivain = None
-    suivi = ByteTrack(expansion=args.expansion, max_perdue=int(round(args.memoire * fps)))
+    suivi = ByteTrack(seuil_haut=args.seuil_haut, seuil_bas=args.seuil_bas, iou_min=args.iou_min,
+                      iou_min2=args.iou_min2, expansion=args.expansion, max_perdue=int(round(args.memoire * fps)),
+                      poids_apparence=args.poids_apparence if args.apparences else 0.0, ema=args.ema)
     temps, lignes_mot, positions = [], [], []
 
     for n in range(total):
@@ -224,7 +296,7 @@ def main():
             ok, image = capture.read()
             if not ok:
                 break
-        boites = scores = classes = None
+        boites = scores = classes = apparences = None
         if n % args.k == 0:
             if args.source == "gt":
                 g = gt[gt[:, 0] == n]
@@ -236,14 +308,17 @@ def main():
                 scores = np.ones(len(boites))
             elif args.source == "fichier":
                 boites, scores = dets.get(n, vide)  # image absente du fichier = aucune détection (pas None)
+                if args.apparences:
+                    apparences = apps.get(n, np.zeros((0, 512), dtype=np.float32))
             else:
                 boites, scores = detecteur.detecter(image, args.conf)
         t0 = time.perf_counter()
-        pistes = suivi.etape(boites, scores, classes)
+        pistes = suivi.etape(boites, scores, classes, apparences)
         temps.append((time.perf_counter() - t0) * 1000)
 
         if pistes:
-            b = np.array([p.boite() for p in pistes])
+            b = np.array([p.detectee if (args.sortie_boite == "detectee" and p.vue == suivi.image) else p.boite()
+                          for p in pistes])
             pos = projeter(calib, b)
             for p, (x1, y1, x2, y2), (xm, ym) in zip(pistes, b, pos):
                 lignes_mot.append(f"{n},{p.id},{x1:.2f},{y1:.2f},{x2 - x1:.2f},{y2 - y1:.2f},-1,-1,-1,-1")
@@ -271,8 +346,16 @@ def main():
     config.update({"images_traitees": n + 1, "identifiants": suivi.suivant - 1, "commit": commit_git(racine),
                    "format": "image,id,x,y,w,h,-1,-1,-1,-1 ; image à partir de 0"})
     (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
-    sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
     positions = np.array(positions, dtype=float).reshape(-1, 4)
+    if args.duree_min > 0:  # après coup : pistes trop courtes retirées (fausses détections isolées)
+        ids, nb = np.unique(positions[:, 1].astype(int), return_counts=True)
+        gardees = set(ids[nb >= args.duree_min * fps].tolist())
+        lignes_mot = [l for l in lignes_mot if int(l.split(",")[1]) in gardees]
+        positions = positions[np.isin(positions[:, 1].astype(int), list(gardees))]
+        config["pistes_gardees"] = len(gardees)
+        (dossier / f"{args.match}_config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False),
+                                                         encoding="utf-8")
+    sortie_mot.write_text("\n".join(lignes_mot) + "\n", encoding="utf-8")
     def ecrire_positions(chemin, tableau):
         lignes = ["image,id,x_m,y_m"] + [f"{int(a)},{int(b)},{c:.2f},{d:.2f}" for a, b, c, d in tableau]
         chemin.write_text("\n".join(lignes) + "\n", encoding="utf-8")

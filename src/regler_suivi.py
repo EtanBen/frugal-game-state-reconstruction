@@ -41,8 +41,14 @@ from evaluer_terrain import evaluer_terrain
 BASE = {"sortie-boite": "kalman", "seuil-haut": 0.5, "iou-min": 0.2, "iou-min2": 0.5,
         "expansion": 0.6, "memoire": 5.0, "duree-min": 0.0, "poids-apparence": 0.0, "ema": 0.9}
 RETENU = {"sortie-boite": "detectee", "expansion": 0.3}  # étape 1 (14 déc.)
+RETENU_APPARENCE = {"sortie-boite": "detectee", "expansion": 1.0, "poids-apparence": 1.0, "ema": 0.95}  # 15 déc.
 GRILLE_APPARENCE = [{"poids-apparence": w} for w in (0.25, 0.5, 0.75, 0.85, 0.95, 1.0)] + \
                    [{"poids-apparence": 0.5, "ema": e} for e in (0.8, 0.95)]
+# Avec OSNet réentraîné (15 déc.), w = 1 est le meilleur : l'apparence décide seule parmi les joueurs dont la
+# boîte est assez proche. Cette « porte » (IoU étendu >= iou-min) et la mémoire de l'apparence sont à régler à nouveau.
+GRILLE_PORTE = [{"poids-apparence": 1.0, **v} for v in
+                [{"expansion": e} for e in (0.6, 1.0)] + [{"iou-min": i} for i in (0.1, 0.3)] +
+                [{"ema": e} for e in (0.8, 0.95)] + [{"memoire": m} for m in (2.0, 10.0)]]
 VARIANTES = {
     "sortie-boite": ["detectee"],          # boîte détectée au lieu de celle du Kalman
     "seuil-haut": [0.3, 0.4, 0.6, 0.7],    # détection « sûre » (1re association, création de pistes)
@@ -103,6 +109,8 @@ def main():
     parser.add_argument("--apparences", type=Path, help="dossier de src/generer_apparences.py")
     parser.add_argument("--grille-apparence", action="store_true",
                         help="réglage retenu à l'étape 1 + apparence, pour plusieurs poids et mémoires")
+    parser.add_argument("--grille-porte", action="store_true",
+                        help="réglage retenu + apparence w = 1 : porte de proximité, mémoire de l'apparence et des pistes")
     parser.add_argument("--gain-min", type=float, default=0.005,
                         help="gain de HOTA minimal (0,005 = 0,5 point) pour garder un réglage en passe 2")
     args = parser.parse_args()
@@ -122,6 +130,14 @@ def main():
         print("Étape 2 : réglage retenu + apparence")
         mesurer({**BASE, **RETENU}, racine, args, deja)
         for variante in GRILLE_APPARENCE:
+            mesurer({**BASE, **RETENU, **variante}, racine, args, deja)
+        return
+
+    if args.grille_porte:
+        if not args.apparences:
+            raise SystemExit("--grille-porte demande --apparences")
+        print("Étape 2 : apparence seule parmi les joueurs proches (w = 1), réglage de la porte")
+        for variante in [{"poids-apparence": 1.0}] + GRILLE_PORTE:
             mesurer({**BASE, **RETENU, **variante}, racine, args, deja)
         return
 

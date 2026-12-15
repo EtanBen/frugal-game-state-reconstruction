@@ -9,8 +9,9 @@ Sources de boîtes :
 Le pas temporel --k ne détecte qu'une image sur k : entre deux, les pistes sont seulement prédites.
 Réglages par défaut choisis le 14 déc. sur la validation (src/regler_suivi.py) : boîte détectée en sortie,
 IoU étendu de 0,3 (HOTA 53,6 % -> 59,1 %, GS-HOTA 62,1 % -> 63,7 %).
-Avec --apparences (src/generer_apparences.py, OSNet) : poids de l'apparence 0,85, mémoire 0,9
-(HOTA 59,1 % -> 67,0 %, GS-HOTA 63,7 % -> 72,3 %, validation, OSNet pré-entraîné sur MSMT17).
+Avec --apparences (src/generer_apparences.py, OSNet réentraîné sur nos matchs d'entraînement,
+notebooks/reid_osnet_kaggle.ipynb) : poids de l'apparence 1,0, mémoire de l'apparence 0,95, IoU étendu 1,0
+(validation, 15 déc. : HOTA 59,1 % -> 76,2 %, GS-HOTA 63,7 % -> 82,3 %).
 
 Sorties dans results/suivi/<source>_k<k>/ :
   <match>.txt            pistes au format MOT : image, id, x, y, w, h, -1, -1, -1, -1
@@ -204,8 +205,9 @@ def main():
     parser.add_argument("--equipes", type=Path, help="gt : CSV numero;equipe;gardien")
     parser.add_argument("--memoire", type=float, default=5.0,
                         help="secondes pendant lesquelles un joueur sans boîte est gardé avant d'être oublié")
-    parser.add_argument("--expansion", type=float, default=0.3,
-                        help="IoU étendu : agrandissement des boîtes (0,3 choisi le 14 déc. sur la validation)")
+    parser.add_argument("--expansion", type=float, default=None,
+                        help="IoU étendu : agrandissement des boîtes (défaut, choisi sur la validation : 0,3 sans "
+                             "apparence (14 déc.), 1,0 avec --apparences (15 déc.))")
     parser.add_argument("--seuil-haut", type=float, default=0.5, help="score au-dessus duquel une détection est sûre")
     parser.add_argument("--seuil-bas", type=float, default=0.1, help="score minimal d'une détection peu sûre")
     parser.add_argument("--iou-min", type=float, default=0.2, help="IoU (étendu) minimal, 1re association")
@@ -216,10 +218,11 @@ def main():
                              "« detectee » choisi le 14 déc. sur la validation")
     parser.add_argument("--apparences", type=Path,
                         help="dossier de src/generer_apparences.py (<match>.npy), avec --source fichier")
-    parser.add_argument("--poids-apparence", type=float, default=0.85,
+    parser.add_argument("--poids-apparence", type=float, default=1.0,
                         help="poids w de l'apparence dans le score d'association (utilisé avec --apparences ; "
-                             "0,85 choisi le 14 déc. sur la validation)")
-    parser.add_argument("--ema", type=float, default=0.9,
+                             "1,0 choisi le 15 déc. sur la validation avec OSNet réentraîné : la position ne sert "
+                             "plus que de porte, l'apparence choisit parmi les joueurs proches)")
+    parser.add_argument("--ema", type=float, default=0.95,
                         help="mémoire de l'apparence moyenne d'une piste (moyenne glissante exponentielle)")
     parser.add_argument("--duree-min", type=float, default=0.0,
                         help="après coup : retire les pistes présentes moins de ce nombre de secondes (0 = aucune)")
@@ -230,6 +233,8 @@ def main():
     parser.add_argument("--largeur", type=int, default=2048, help="largeur de la vidéo de sortie")
     parser.add_argument("--outdir", type=Path, default=racine / "results" / "suivi")
     args = parser.parse_args()
+    if args.expansion is None:
+        args.expansion = 1.0 if args.apparences else 0.3
 
     calib = charger_calibration(args.calibrations, args.match)
     rng = np.random.default_rng(0)

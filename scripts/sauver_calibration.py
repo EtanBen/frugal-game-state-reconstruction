@@ -22,6 +22,9 @@ import numpy as np
 from calibration_brown import (affiner_conjoint, corriger, estimer_distorsion,
                                estimer_homographie, lignes_du_terrain, vers_terrain)
 from calibration_reference import MATCHS, charger_points, taille_image
+from calibration_souple import tps_ajuster
+
+LAMBDA = 10.0  # correction souple (spline en plaque mince), choisi le 15 déc. sans le test (calibration_souple.py)
 
 MODELE = "k1k2k3p1"
 DOSSIER = Path(__file__).resolve().parents[1] / "calibrations"
@@ -36,7 +39,9 @@ def calibrer_match(match: str) -> dict:
     params, H = affiner_conjoint(image, terrain, params, s, H, MODELE)
     G = np.linalg.inv(H)
     G = G / G[2, 2]
-    err = np.linalg.norm(vers_terrain(image, params, s, "correction", H) - terrain, axis=1)
+    est = vers_terrain(image, params, s, "correction", H)
+    err = np.linalg.norm(est - terrain, axis=1)
+    poids, affine = tps_ajuster(est, terrain - est, LAMBDA)
     # Signe de la 3e coordonnée homogène pour les points du terrain : un pixel qui donne
     # le signe opposé est "derrière" la caméra (ciel, tribunes) et doit être ignoré.
     corr = corriger(image, params, s)
@@ -45,13 +50,16 @@ def calibrer_match(match: str) -> dict:
     return {
         "match": match,
         "date": date.today().isoformat(),
-        "modele": "Brown k1 k2 k3 p1, centre estimé, rectitude + homographie + affinage conjoint",
+        "modele": "Brown k1 k2 k3 p1, centre estimé, rectitude + homographie + affinage conjoint, "
+                  "puis correction souple (spline en plaque mince sur les résidus, en mètres)",
         "taille_image": [int(taille[0]), int(taille[1])],
         "repere_terrain": "origine au coin, x de 0 à 105 m, y de 0 à 68 m (mêmes conventions que les points annotés)",
         "distorsion": {"k1": k1, "k2": k2, "k3": k3, "p1": p1, "p2": p2, "cx": cx, "cy": cy, "s": float(s)},
         "G_image_corrigee_vers_terrain": G.tolist(),
         "signe_w_terrain": int(np.sign(np.median(w))),
         "erreur_points_annotes_m": {"moyenne": float(err.mean()), "max": float(err.max())},
+        "correction_souple": {"lambda": LAMBDA, "centres": est.tolist(), "poids": poids.tolist(),
+                              "affine": affine.tolist()},
     }
 
 

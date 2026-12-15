@@ -12,6 +12,8 @@ Formule appliquée à chaque pixel (une formule par point, pas de remappage de l
   dx = 2 p1 x y + p2 (r^2 + 2 x^2) ;  dy = p1 (r^2 + 2 y^2) + 2 p2 x y
   pixel corrigé = centre + s (x facteur + dx, y facteur + dy)
   terrain = G appliquée au pixel corrigé (homographie, coordonnées homogènes)
+  puis, si la calibration en contient une, correction souple (15 déc.) : terrain += spline en plaque mince
+  ajustée sur les résidus des points annotés (scripts/calibration_souple.py, scripts/sauver_calibration.py)
 """
 
 import json
@@ -20,6 +22,14 @@ from pathlib import Path
 import numpy as np
 
 LONGUEUR, LARGEUR = 105.0, 68.0  # dimensions du terrain (m), origine au coin
+
+
+def correction_souple(points, centres, poids, affine):
+    """Spline en plaque mince : déplacement (m) à ajouter aux positions (N, 2) sur le terrain."""
+    r = np.linalg.norm(points[:, None, :] - centres[None, :, :], axis=2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        noyau = np.nan_to_num(r * r * np.log(r))
+    return noyau @ poids + np.column_stack([np.ones(len(points)), points]) @ affine
 
 
 class Calibration:
@@ -33,6 +43,9 @@ class Calibration:
         self.signe_w = donnees["signe_w_terrain"]
         self.largeur, self.hauteur = donnees["taille_image"]
         self.match = donnees["match"]
+        souple = donnees.get("correction_souple")
+        self.souple = None if souple is None else (np.array(souple["centres"]), np.array(souple["poids"]),
+                                                  np.array(souple["affine"]))
 
     @classmethod
     def charger(cls, chemin):
@@ -55,6 +68,9 @@ class Calibration:
         valides = np.sign(h[:, 2]) == self.signe_w
         with np.errstate(divide="ignore", invalid="ignore"):
             pos = h[:, :2] / h[:, 2:3]
+        if self.souple is not None and len(pos):
+            ok = np.isfinite(pos).all(axis=1)
+            pos[ok] += correction_souple(pos[ok], *self.souple)
         return pos, valides
 
     def dans_terrain(self, pixels, marge=3.0):

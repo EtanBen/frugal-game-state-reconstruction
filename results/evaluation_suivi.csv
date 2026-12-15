@@ -8,3 +8,7 @@ date,pistes,match,HOTA,DetA,AssA,LocA,MOTA,IDF1,IDSW,identifiants,images,source,
 2026-11-25T09:52:48,verif_annotations,117093,1.0,1.0,1.0,1.0,1.0,1.0,0,22,5976,,,,,,5e18163
 2026-11-25T09:52:48,verif_annotations,132877,1.0,1.0,1.0,1.0,1.0,1.0,0,22,5958,,,,,,5e18163
 2026-11-25T09:52:48,verif_annotations,ensemble,1.0,1.0,1.0,1.0,1.0,1.0,0,44,11934,,,,,,5e18163
+2026-12-15T10:55:16,fichier_k1,117093,0.6848,0.8286,0.5662,0.9186,0.9072,0.7352,513,128,5976,fichier,1,5.0,1.0,yolov8n_soccertrack,759bcb3
+2026-12-15T10:55:16,fichier_k1,132877,0.8312,0.8523,0.8109,0.9225,0.9224,0.8981,91,88,5958,fichier,1,5.0,1.0,yolov8n_soccertrack,759bcb3
+2026-12-15T10:55:16,fichier_k1,ensemble,0.7615,0.8404,0.6902,0.9206,0.9148,0.8171,604,216,11934,fichier,1,5.0,1.0,yolov8n_soccertrack,759bcb3
+2026-12-15T14:58:38,final,132877,0.8563,0.8932,0.8211,0.9225,0.9727,0.9271,118,37,5958,fichier,1,5.0,1.0,yolov8n_soccertrack,75c9daf

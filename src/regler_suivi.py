@@ -39,11 +39,16 @@ from evaluer_terrain import evaluer_terrain
 # Base = réglage d'origine d'Etan (25 nov.), pour que les essais restent comparables à results/reglage_suivi.csv.
 # Valeurs retenues le 14 déc. (désormais par défaut dans track.py) : sortie-boite=detectee, expansion=0.3.
 BASE = {"sortie-boite": "kalman", "seuil-haut": 0.5, "iou-min": 0.2, "iou-min2": 0.5,
-        "expansion": 0.6, "memoire": 5.0, "duree-min": 0.0, "poids-apparence": 0.0, "ema": 0.9}
+        "expansion": 0.6, "memoire": 5.0, "duree-min": 0.0, "poids-apparence": 0.0, "ema": 0.9,
+        "chevauchement": 0.0, "poids-chevauche": 0.5}
 RETENU = {"sortie-boite": "detectee", "expansion": 0.3}  # étape 1 (14 déc.)
 RETENU_APPARENCE = {"sortie-boite": "detectee", "expansion": 1.0, "poids-apparence": 1.0, "ema": 0.95}  # 15 déc.
 GRILLE_APPARENCE = [{"poids-apparence": w} for w in (0.25, 0.5, 0.75, 0.85, 0.95, 1.0)] + \
                    [{"poids-apparence": 0.5, "ema": e} for e in (0.8, 0.95)]
+# Chevauchements (15 déc.) : poids de l'apparence réduit pour les détections qui en chevauchent une autre.
+GRILLE_CHEVAUCHEMENT = [{"chevauchement": c, "poids-chevauche": w} for c in (0.1, 0.2, 0.3) for w in (0.0, 0.5, 0.8)] + \
+    [{"chevauchement": c, "poids-chevauche": 0.5} for c in (0.4, 0.5)] + \
+    [{"chevauchement": 0.3, "poids-chevauche": w} for w in (0.3, 0.65)]
 # Avec OSNet réentraîné (15 déc.), w = 1 est le meilleur : l'apparence décide seule parmi les joueurs dont la
 # boîte est assez proche. Cette « porte » (IoU étendu >= iou-min) et la mémoire de l'apparence sont à régler à nouveau.
 GRILLE_PORTE = [{"poids-apparence": 1.0, **v} for v in
@@ -87,7 +92,7 @@ def mesurer(reglage, racine, args, deja):
     terrain = [l for l in evaluer_terrain(pistes, args.matchs, args.st, racine / "calibrations")
                if l["match"] in ("ensemble", args.matchs[0])][-1]
     ligne = {"reglage": nom, **reglage, "HOTA": boites["HOTA"], "DetA": boites["DetA"], "AssA": boites["AssA"],
-             "LocA": boites["LocA"], "IDSW": boites["IDSW"], "identifiants": boites["identifiants"],
+             "LocA": boites["LocA"], "IDSW": boites["IDSW"], "IDF1": boites["IDF1"], "identifiants": boites["identifiants"],
              "GS_HOTA": terrain["GS_HOTA"], "GS_AssA": terrain["AssA"], "images": args.images or "toutes",
              "commit": boites["commit"], "date": boites["date"]}
     print(f"  {nom:45s} HOTA {ligne['HOTA']:.1%}  AssA {ligne['AssA']:.1%}  GS-HOTA {ligne['GS_HOTA']:.1%}  "
@@ -111,6 +116,8 @@ def main():
                         help="réglage retenu à l'étape 1 + apparence, pour plusieurs poids et mémoires")
     parser.add_argument("--grille-porte", action="store_true",
                         help="réglage retenu + apparence w = 1 : porte de proximité, mémoire de l'apparence et des pistes")
+    parser.add_argument("--grille-chevauchement", action="store_true",
+                        help="réglage retenu avec l'apparence + prise en compte des chevauchements")
     parser.add_argument("--gain-min", type=float, default=0.005,
                         help="gain de HOTA minimal (0,005 = 0,5 point) pour garder un réglage en passe 2")
     args = parser.parse_args()
@@ -131,6 +138,14 @@ def main():
         mesurer({**BASE, **RETENU}, racine, args, deja)
         for variante in GRILLE_APPARENCE:
             mesurer({**BASE, **RETENU, **variante}, racine, args, deja)
+        return
+
+    if args.grille_chevauchement:
+        if not args.apparences:
+            raise SystemExit("--grille-chevauchement demande --apparences")
+        print("Chevauchements : réglage retenu avec l'apparence, puis variantes")
+        for variante in [{}] + GRILLE_CHEVAUCHEMENT:
+            mesurer({**BASE, **RETENU_APPARENCE, **variante}, racine, args, deja)
         return
 
     if args.grille_porte:

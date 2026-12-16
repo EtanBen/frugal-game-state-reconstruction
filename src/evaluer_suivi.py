@@ -123,6 +123,8 @@ def evaluer(pistes, matchs, st):
         ligne = {"date": date, "pistes": str(pistes.name), "match": nom if nom != "COMBINED_SEQ" else "ensemble",
                  "HOTA": round(float(np.mean(h["HOTA"])), 4), "DetA": round(float(np.mean(h["DetA"])), 4),
                  "AssA": round(float(np.mean(h["AssA"])), 4), "LocA": round(float(np.mean(h["LocA"])), 4),
+                 "DetRe": round(float(np.mean(h["DetRe"])), 4), "DetPr": round(float(np.mean(h["DetPr"])), 4),
+                 "DetA_IoU50": round(float(h["DetA"][9]), 4), "DetA_IoU80": round(float(h["DetA"][15]), 4),
                  "MOTA": round(float(c["MOTA"]), 4), "IDF1": round(float(i["IDF1"]), 4), "IDSW": int(c["IDSW"]),
                  "identifiants": nb_ids.get(nom, sum(nb_ids.values())),
                  "images": sum(longueurs.values()) if nom == "COMBINED_SEQ" else longueurs[nom]}
@@ -162,11 +164,12 @@ def main():
     lignes = evaluer(args.pistes, args.matchs or matchs_du_jeu(args.jeu), args.st)
     print(f"\nPistes : {args.pistes}")
     print(f"{'match':16s} {'HOTA':>6s} {'DetA':>6s} {'AssA':>6s} {'LocA':>6s} {'MOTA':>6s} {'IDF1':>6s} "
-          f"{'IDSW':>5s} {'identifiants':>12s}")
+          f"{'IDSW':>5s} {'identifiants':>12s} | {'DetRe':>6s} {'DetPr':>6s} {'DetA50':>6s} {'DetA80':>6s}")
     for ligne in lignes:
         print(f"{ligne['match']:16s} {ligne['HOTA']:6.1%} {ligne['DetA']:6.1%} {ligne['AssA']:6.1%} "
               f"{ligne['LocA']:6.1%} {ligne['MOTA']:6.1%} {ligne['IDF1']:6.1%} {ligne['IDSW']:5d} "
-              f"{ligne['identifiants']:12d}")
+              f"{ligne['identifiants']:12d} | {ligne['DetRe']:6.1%} {ligne['DetPr']:6.1%} {ligne['DetA_IoU50']:6.1%} "
+              f"{ligne['DetA_IoU80']:6.1%}")
     ajouter_csv(args.sortie, lignes)
     print(f"Résultats ajoutés dans {args.sortie}")
 

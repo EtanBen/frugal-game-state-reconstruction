@@ -120,6 +120,7 @@ def main():
         calcul_par_minute = (par_image / 1000 * FPS * 60) + (recollage + equipes) / minutes  # secondes
         ligne = {"date": datetime.now().isoformat(timespec="seconds"), "match": m,
                  "commit": args.commit or commit_git(racine), "threads": args.threads or os.cpu_count(),
+                 "sans_attente_onnx": os.environ.get("PER_ORT_SANS_ATTENTE") == "1",
                  "images": len(detection), "boites_par_image": round(float(np.mean(boites_par_image)), 1),
                  "lecture_ms": round(float(np.mean(lecture)), 1), "detection_ms": round(float(np.mean(detection)), 1),
                  "apparence_ms": round(float(np.mean(apparence)), 1), "suivi_ms": round(suivi, 1),

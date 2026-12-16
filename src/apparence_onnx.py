@@ -5,6 +5,7 @@ Pour chaque boîte : découpe (coordonnées arrondies, limitées à l'image), re
 Modèle : models/osnet_x1_0_soccertrack.onnx (scripts/exporter_osnet_onnx.py).
 """
 
+import os
 from pathlib import Path
 
 import cv2
@@ -20,6 +21,11 @@ class ApparenceONNX:
         options = ort.SessionOptions()
         if threads > 0:
             options.intra_op_num_threads = threads
+        # Par défaut, les fils de calcul d'onnxruntime « attendent activement » quelques instants après chaque
+        # calcul. Avec deux réseaux (détection + apparence) dans le même programme, chacun peut ralentir l'autre.
+        # PER_ORT_SANS_ATTENTE=1 désactive cette attente (mesure du 16 déc.).
+        if os.environ.get("PER_ORT_SANS_ATTENTE") == "1":
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.session = ort.InferenceSession(str(Path(modele)), options, providers=["CPUExecutionProvider"])
         self.entree = self.session.get_inputs()[0].name
         self.h, self.w = h, w

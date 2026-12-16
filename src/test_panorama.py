@@ -17,6 +17,7 @@ Options : --images 30 (nombre d'images testées), --bande 80 720 256 3840 (y0 y1
 """
 
 import argparse
+import os
 import csv
 import statistics
 import time
@@ -60,6 +61,8 @@ class Detecteur:
         options = ort.SessionOptions()
         if threads > 0:
             options.intra_op_num_threads = threads
+        if os.environ.get("PER_ORT_SANS_ATTENTE") == "1":  # voir src/apparence_onnx.py
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.session = ort.InferenceSession(str(chemin_modele), options,
                                             providers=["CPUExecutionProvider"])
         self.entree = self.session.get_inputs()[0]

@@ -40,9 +40,9 @@ import torch
 VALIDATION = ["117093", "132877"]
 
 
-def charger_reseau(poids):
+def charger_reseau(poids, appareil="cpu"):
     from boxmot.reid.backends.pytorch_backend import PyTorchBackend
-    return PyTorchBackend(weights=poids, device=torch.device("cpu"), half=False)
+    return PyTorchBackend(weights=poids, device=torch.device(appareil), half=False)
 
 
 def generer(match, reseau, args, dossier):
@@ -93,14 +93,17 @@ def main():
     parser.add_argument("--matchs", nargs="+", default=VALIDATION)
     parser.add_argument("--images", type=int, default=0, help="images traitées par match (0 = toutes)")
     parser.add_argument("--threads", type=int, default=0, help="threads de calcul (0 = tous)")
+    parser.add_argument("--appareil", default="cpu", help="cpu ou cuda (GPU, Kaggle)")
+    parser.add_argument("--sortie", type=Path, default=None,
+                        help="dossier de sortie (défaut : results/apparences/<nom des poids>)")
     args = parser.parse_args()
     if args.threads:
         torch.set_num_threads(args.threads)
 
     nom = args.poids.stem + (f"_{args.images}images" if args.images else "")
-    dossier = racine / "results" / "apparences" / nom
+    dossier = args.sortie or racine / "results" / "apparences" / nom
     dossier.mkdir(parents=True, exist_ok=True)
-    reseau = charger_reseau(args.poids)
+    reseau = charger_reseau(args.poids, args.appareil)
     (dossier / "config.json").write_text(json.dumps({
         "poids": str(args.poids), "detections": str(args.detections), "images": args.images,
         "date": datetime.now().isoformat(timespec="seconds"), "torch": torch.__version__,

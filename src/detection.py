@@ -40,8 +40,12 @@ class DetecteurTerrain:
     def __init__(self, modele, calib, threads=0, chevauchement=64, marge_tuiles=0.0,
                  marge_haut=40, marge_bas=40, marge_terrain=3.0, iou_nms=0.45, max_par_tuile=300,
                  fusion_ios=0.7):
-        from test_panorama import Detecteur  # importé ici : onnxruntime n'est utile que pour détecter
-        self.reseau = Detecteur(Path(modele), threads)
+        if Path(modele).suffix == ".pt":  # modèle PyTorch (GPU, Kaggle) : src/detecteur_torch.py
+            from detecteur_torch import DetecteurTorch
+            self.reseau = DetecteurTorch(modele)
+        else:
+            from test_panorama import Detecteur  # importé ici : onnxruntime n'est utile que pour détecter
+            self.reseau = Detecteur(Path(modele), threads)
         self.calib = calib
         self.taille = self.reseau.taille
         self.tuiles = calib.placement_tuiles(self.taille, chevauchement, marge_tuiles, marge_haut, marge_bas)

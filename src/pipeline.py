@@ -52,6 +52,8 @@ def main():
     sortie = args.sortie or racine / "results" / "pipeline" / m
     detections = racine / "results" / "detections" / args.modele.stem / f"{m}.txt"
     apparences = racine / "results" / "apparences" / args.poids_reid.stem
+    if args.modele.stem != "yolov8n_soccertrack":  # apparences propres aux détections de chaque détecteur
+        apparences = apparences.with_name(f"{args.poids_reid.stem}_{args.modele.stem}")
 
     # 1. détection
     if detections.exists():
@@ -70,7 +72,7 @@ def main():
     elif args.python_reid.exists():
         lancer("2. apparence (long sur processeur)", [args.python_reid, "src/generer_apparences.py",
                "--matchs", m, "--poids", args.poids_reid, "--st", args.st,
-               "--detections", detections.parent], racine)
+               "--detections", detections.parent, "--sortie", apparences], racine)
     else:
         raise SystemExit(f"2. apparences absentes ({apparences / (m + '.npy')}) et environnement {args.python_reid} "
                          "introuvable (voir src/generer_apparences.py, ou le notebook Kaggle).")
